@@ -94,6 +94,15 @@ const MONTHS_LONG = [
 
 export const WEEKDAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+const WEEKDAYS_LONG = [
+  "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+];
+
+/** e.g. "Thursday, 3 December". */
+export function formatDayFull(date: Date): string {
+  return `${WEEKDAYS_LONG[(date.getDay() + 6) % 7]}, ${date.getDate()} ${MONTHS_LONG[date.getMonth()]}`;
+}
+
 export function formatDayLong(date: Date): string {
   return `${WEEKDAYS_SHORT[(date.getDay() + 6) % 7]}, ${date.getDate()} ${MONTHS_SHORT[date.getMonth()]}`;
 }

@@ -12,6 +12,7 @@ import {
 } from "@/lib/dates";
 import JournalDayMarker from "./JournalDayMarker";
 import { blockPalette, goalFrame } from "@/lib/colorContrast";
+import { groupEntriesByDay } from "@/lib/entriesByDay";
 import { isFinished } from "@/lib/entryStatus";
 import type { Category, Entry, JournalEntry } from "@/lib/types";
 
@@ -40,37 +41,7 @@ export default function MonthView({
     return Array.from({ length: 42 }, (_, i) => addDays(start, i));
   }, [anchor]);
 
-  const entriesByDay = useMemo(() => {
-    const map = new Map<string, Entry[]>();
-    const add = (key: string, entry: Entry) => {
-      const list = map.get(key);
-      if (list) list.push(entry);
-      else map.set(key, [entry]);
-    };
-    for (const entry of entries) {
-      if (!entry.start_at) continue;
-      const start = new Date(entry.start_at);
-      const end = entry.end_at ? new Date(entry.end_at) : start;
-      // Show a multi-day entry on every day it covers (midnight end excluded).
-      const endInclusive = new Date(Math.max(end.getTime() - 1, start.getTime()));
-      const lastKey = toDateKey(endInclusive);
-      let cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-      for (let guard = 0; guard < 400; guard++) {
-        const key = toDateKey(cursor);
-        add(key, entry);
-        if (key === lastKey) break;
-        cursor = new Date(
-          cursor.getFullYear(),
-          cursor.getMonth(),
-          cursor.getDate() + 1,
-        );
-      }
-    }
-    for (const list of map.values()) {
-      list.sort((a, b) => ((a.start_at ?? "") < (b.start_at ?? "") ? -1 : 1));
-    }
-    return map;
-  }, [entries]);
+  const entriesByDay = useMemo(() => groupEntriesByDay(entries), [entries]);
 
   const month = anchor.getMonth();
 

@@ -22,10 +22,13 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     title: "Caprese",
-    // The app is near-black, so the status bar needs light glyphs. That makes
-    // it translucent over our content — the safe-area padding below accounts
-    // for it.
-    statusBarStyle: "black-translucent",
+    // An opaque black status bar: light glyphs on the app's own black, with
+    // the page starting below it. Not "black-translucent" — with that, iOS 26
+    // sizes an installed web app one status bar short of the screen (WebKit
+    // bug 301108) and leaves a dead black band under the tab bar. iOS reads
+    // this when the app is added to the Home Screen: an installed icon only
+    // picks it up once removed and added again.
+    statusBarStyle: "black",
   },
   formatDetection: { telephone: false },
 };

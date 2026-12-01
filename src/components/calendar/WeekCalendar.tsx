@@ -19,6 +19,7 @@ import {
   addMonths,
   dateRangeLabel,
   formatDayLong,
+  fromDateKey,
   isSameDay,
   isoWeek,
   minutesSinceMidnight,
@@ -44,11 +45,13 @@ import EntryModal, {
 } from "./EntryModal";
 import JournalDayMarker from "./JournalDayMarker";
 import MonthView from "./MonthView";
+import { DayAgenda, PhoneMonthGrid } from "./PhoneMonth";
 import WeekPlan from "./WeekPlan";
 import EntryBlock, { type PositionedEntry } from "./EntryBlock";
 import { createInitial, editInitial } from "./entryModalInitial";
 import { useSwipePager } from "./useSwipePager";
 import { blockPalette, goalFrame } from "@/lib/colorContrast";
+import { groupEntriesByDay } from "@/lib/entriesByDay";
 import { isFinished } from "@/lib/entryStatus";
 import { useShortcuts } from "@/lib/useShortcuts";
 
@@ -57,6 +60,8 @@ const HOUR_PX = SLOT_PX * 2;
 const GRID_HEIGHT = 24 * HOUR_PX;
 const SCROLL_TO_HOUR = 7;
 const VIEW_STORAGE_KEY = "caprese_view";
+/** Month view: choose the day in view (a page still settling included). */
+const FROM_ANCHOR = "anchor";
 const PLAN_STORAGE_KEY = "caprese_week_plan";
 
 // "plan" is the week plan as a view of its own — phones only. On desktop the
@@ -225,6 +230,10 @@ export default function WeekCalendar({
     restoreView(window.matchMedia(MOBILE_MEDIA).matches),
   );
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()));
+  // The day chosen in the phone's month view (its entries are listed under
+  // the grid): a yyyy-mm-dd key, or FROM_ANCHOR for "the day that was in view
+  // when the month opened". Only counts while it lies in the month on screen.
+  const [monthPick, setMonthPick] = useState<string | null>(null);
   const [entries, setEntries] = useState(initialEntries);
   const [reviews, setReviews] = useState(initialReviews);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -353,6 +362,7 @@ export default function WeekCalendar({
     const onReselect = (e: Event) => {
       if ((e as CustomEvent<string>).detail !== "/calendar") return;
       setAnchor(startOfDay(new Date()));
+      setMonthPick(toDateKey(new Date()));
       const el = scrollRef.current;
       if (el) el.scrollTo({ top: restingScrollTop(el, true), behavior: "smooth" });
     };
@@ -471,7 +481,11 @@ export default function WeekCalendar({
     rootRef: monthRootRef,
     pageWidth: monthW,
     strips: [monthStripRef],
-    onPage: (delta) => setAnchor((a) => addMonths(a, delta)),
+    onPage: (delta) => {
+      setAnchor((a) => addMonths(a, delta));
+      // A new month opens on today when it holds it, else on the 1st.
+      setMonthPick(null);
+    },
     resetKey: toDateKey(anchor),
   });
 
@@ -491,6 +505,12 @@ export default function WeekCalendar({
   const timedEntries = useMemo(
     () => entries.filter((e) => e.start_at && e.type !== "todo"),
     [entries],
+  );
+
+  /** Dated entries per day, for the phone's month grid and its day list. */
+  const monthEntriesByDay = useMemo(
+    () => groupEntriesByDay(timedEntries),
+    [timedEntries],
   );
 
   const entriesByDay = useMemo(() => {
@@ -1168,16 +1188,58 @@ export default function WeekCalendar({
   }
   function goToday() {
     setAnchor(startOfDay(new Date()));
+    setMonthPick(toDateKey(new Date()));
+  }
+
+  // ----- the phone's month view: a chosen day and its list -----
+
+  /** The chosen day: the one picked, else today, else the 1st — always one
+   * that lies in the month on screen. */
+  const monthDay = useMemo(() => {
+    const own = (d: Date) =>
+      d.getFullYear() === anchor.getFullYear() && d.getMonth() === anchor.getMonth();
+    if (monthPick === FROM_ANCHOR) return startOfDay(anchor);
+    if (monthPick) {
+      const picked = fromDateKey(monthPick);
+      if (own(picked)) return picked;
+    }
+    const today = startOfDay(now);
+    return own(today) ? today : startOfMonth(anchor);
+  }, [monthPick, anchor, now]);
+
+  /** First tap picks a day; a tap on the picked day opens it. A day of the
+   * neighbouring month (greyed out) turns to that month. */
+  function tapMonthDay(day: Date) {
+    if (isSameDay(day, monthDay)) {
+      setAnchor(startOfDay(day));
+      setView("day");
+      return;
+    }
+    if (day.getMonth() !== anchor.getMonth() || day.getFullYear() !== anchor.getFullYear()) {
+      setAnchor(startOfDay(day));
+    }
+    setMonthPick(toDateKey(day));
+  }
+
+  /** Changing views keeps the day in focus: the month opens on the day that
+   * was showing, and the day views open on the day picked in the month. */
+  function switchView(next: View) {
+    if (next === view) return;
+    // FROM_ANCHOR, not the anchor itself: a day page still settling turns
+    // the anchor only once it arrives.
+    if (next === "month") setMonthPick(FROM_ANCHOR);
+    else if (view === "month" && isMobile) setAnchor(monthDay);
+    setView(next);
   }
 
   // Google-Calendar-style keys; inactive while typing or in a dialog.
   useShortcuts({
     n: openNew,
     t: goToday,
-    d: () => setView("day"),
-    w: () => setView(isMobile ? "3day" : "week"),
-    m: () => setView("month"),
-    p: () => (isMobile ? setView("plan") : setPlanOpen((v) => !v)),
+    d: () => switchView("day"),
+    w: () => switchView(isMobile ? "3day" : "week"),
+    m: () => switchView("month"),
+    p: () => (isMobile ? switchView("plan") : setPlanOpen((v) => !v)),
     ArrowLeft: goPrev,
     ArrowRight: goNext,
   });
@@ -1421,7 +1483,7 @@ export default function WeekCalendar({
               return (
                 <button
                   key={option.key}
-                  onClick={() => setView(option.key)}
+                  onClick={() => switchView(option.key)}
                   aria-pressed={view === option.key}
                   className={visibility}
                 >
@@ -1480,41 +1542,68 @@ export default function WeekCalendar({
           </div>
         ) : view === "month" ? (
           monthPaging ? (
-            // ---- phone month pager: a prev/current/next strip driven by the
-            // same axis-locked swipe as the day views ----
+            // ---- phone month: the grid as a prev/current/next strip paged by
+            // the same swipe as the day views, the chosen day's list below ----
             // The three layouts are keyed apart on purpose. Their strips are
             // moved by writing `style.transform` directly, which React knows
             // nothing about — unkeyed, it recycled the month strip's element as
             // the day pager's header band and the stale offset came along,
             // pushing the day labels a full screen off to the left.
-            <div
-              key="month-pager"
-              ref={monthRootRef}
-              className="relative min-h-0 flex-1 overflow-hidden"
-              style={{ touchAction: "pan-y" }}
-              onClickCapture={(e) => {
-                // swallow the click a swipe (or a caught page) would otherwise
-                // land on a cell
-                if (monthPager.isPagingTouch()) {
-                  e.stopPropagation();
-                  e.preventDefault();
-                }
-              }}
-            >
+            <div key="month-pager" className="flex min-h-0 min-w-0 flex-1 flex-col">
               <div
-                ref={monthStripRef}
-                className="flex h-full will-change-transform"
-                style={{ width: monthW ? monthW * 3 : undefined }}
+                ref={monthRootRef}
+                className="relative shrink-0 overflow-hidden pt-2.5"
+                style={{ touchAction: "pan-y" }}
+                onClickCapture={(e) => {
+                  // swallow the click a swipe (or a caught page) would
+                  // otherwise land on a day
+                  if (monthPager.isPagingTouch()) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                  }
+                }}
               >
-                {[-1, 0, 1].map((off) => (
-                  <div
-                    key={off}
-                    className="flex h-full shrink-0 flex-col"
-                    style={{ width: monthW || undefined }}
-                  >
-                    {renderMonth(addMonths(anchor, off))}
-                  </div>
-                ))}
+                <div
+                  ref={monthStripRef}
+                  className="flex will-change-transform"
+                  style={{
+                    width: monthW ? monthW * 3 : "300%",
+                    transform: "translate3d(-33.3333%, 0, 0)",
+                  }}
+                >
+                  {[-1, 0, 1].map((off) => (
+                    <div
+                      key={off}
+                      className="shrink-0"
+                      style={{ width: monthW || "33.3333%" }}
+                    >
+                      <PhoneMonthGrid
+                        month={addMonths(anchor, off)}
+                        now={now}
+                        entriesByDay={monthEntriesByDay}
+                        categoryById={categoryById}
+                        selectedKey={off === 0 ? toDateKey(monthDay) : null}
+                        onTapDay={tapMonthDay}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-bar">
+                <DayAgenda
+                  day={monthDay}
+                  now={now}
+                  entries={monthEntriesByDay.get(toDateKey(monthDay)) ?? []}
+                  categoryById={categoryById}
+                  journal={journalByDate.get(toDateKey(monthDay))}
+                  onOpenEntry={(entry) =>
+                    setModal({ mode: "edit", entryId: entry.id, initial: editInitial(entry) })
+                  }
+                  onOpenDay={() => {
+                    setAnchor(monthDay);
+                    setView("day");
+                  }}
+                />
               </div>
             </div>
           ) : (
