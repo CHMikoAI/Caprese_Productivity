@@ -35,8 +35,9 @@ export default async function AppLayout({
     // it (`BottomNav` is positioned against this shell, hence `relative`).
     <div className="relative flex h-full flex-col">
       <TopNav pantryPicks={picks} saladsReady={saladsReady} saladArt={saladArt} />
-      {/* Installed on a phone the page draws under the status bar; this strip
-          keeps scrolling content from running through the clock. */}
+      {/* Where the page draws under the status bar (an install from before
+          the status bar turned opaque), this strip keeps scrolling content
+          from running through the clock. Zero high everywhere else. */}
       <div
         className="hidden h-[env(safe-area-inset-top)] shrink-0 bg-neutral-950 phone:block"
         aria-hidden
