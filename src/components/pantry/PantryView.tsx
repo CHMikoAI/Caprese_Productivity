@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Flame,
   Gift,
+  Info,
   Layers,
   ListChecks,
   Minus,
@@ -78,6 +79,7 @@ export default function PantryView({
   const [busyCraft, setBusyCraft] = useState(false);
   const [celebrating, setCelebrating] = useState(false);
   const [redeeming, setRedeeming] = useState(false);
+  const [earnOpen, setEarnOpen] = useState(false);
 
   // Re-adopt server state whenever a fresh payload arrives (router.refresh).
   const [syncedPicks, setSyncedPicks] = useState(initialPicks);
@@ -274,6 +276,15 @@ export default function PantryView({
                   : "Journal, finish tasks and goals to earn picks."}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setEarnOpen(true)}
+              className="icon-btn -mr-2 -mt-1 self-start"
+              aria-label="How to earn picks"
+              title="How to earn picks"
+            >
+              <Info className="h-5 w-5" />
+            </button>
           </div>
           {picks > 0 && (
             <div className="mt-4 grid grid-cols-2 gap-2">
@@ -401,22 +412,6 @@ export default function PantryView({
     </section>
   );
 
-  const earn = (
-    <section aria-label="How to earn picks">
-      <h2 className="px-1 text-xs font-semibold uppercase tracking-wide text-neutral-500">
-        How to earn picks
-      </h2>
-      <ul className="card list-group mt-2 overflow-hidden">
-        {EARN.map(({ icon: Icon, label, picks: n }) => (
-          <li key={label} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-            <Icon className="h-4 w-4 shrink-0 text-neutral-500" />
-            <span className="min-w-0 flex-1 text-neutral-200">{label}</span>
-            <span className="shrink-0 font-semibold tabular-nums text-neutral-100">+{n}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
 
   const history =
     redemptions.length > 0 ? (
@@ -451,7 +446,12 @@ export default function PantryView({
       <PageHeader
         title="Pantry"
         meta={
-          <span className="flex items-center gap-1.5 rounded-full bg-neutral-900 px-3 py-1 text-sm text-neutral-200">
+          <button
+            type="button"
+            onClick={() => setEarnOpen(true)}
+            title="How to earn picks"
+            className="flex items-center gap-1.5 rounded-full bg-neutral-900 px-3 py-1 text-sm text-neutral-200 transition-opacity active:opacity-60"
+          >
             <Layers className="h-3.5 w-3.5 text-accent" />
             <span
               key={picks}
@@ -460,7 +460,7 @@ export default function PantryView({
               {picks}
             </span>
             {picks === 1 ? "pick" : "picks"}
-          </span>
+          </button>
         }
       />
 
@@ -469,13 +469,14 @@ export default function PantryView({
         <div className="flex min-w-0 flex-col gap-4">
           {bank}
           {drawArea}
-          {earn}
         </div>
         <div className="flex min-w-0 flex-col gap-4 lg:gap-6">
           {ingredients}
           {history}
         </div>
       </div>
+
+      {earnOpen && <EarnSheet onClose={() => setEarnOpen(false)} />}
 
       {redeeming && (
         <RedeemSheet ready={ready} onConfirm={redeem} onClose={() => setRedeeming(false)} />
@@ -542,6 +543,26 @@ function MiniDeck({ art, empty }: { art: string; empty: boolean }) {
         </span>
       </span>
     </span>
+  );
+}
+
+/** How picks are earned — on demand, not on the page all the time. */
+function EarnSheet({ onClose }: { onClose: () => void }) {
+  return (
+    <Sheet title="How to earn picks" onClose={onClose}>
+      <p className="text-sm text-neutral-400">
+        Every pick draws one ingredient card.
+      </p>
+      <ul className="card list-group mt-3 overflow-hidden bg-neutral-800/60">
+        {EARN.map(({ icon: Icon, label, picks: n }) => (
+          <li key={label} className="flex items-center gap-3 px-4 py-3 text-sm">
+            <Icon className="h-4 w-4 shrink-0 text-neutral-400" />
+            <span className="min-w-0 flex-1 text-neutral-100">{label}</span>
+            <span className="shrink-0 font-semibold tabular-nums text-neutral-50">+{n}</span>
+          </li>
+        ))}
+      </ul>
+    </Sheet>
   );
 }
 
