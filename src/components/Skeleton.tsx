@@ -25,15 +25,14 @@ export function PageSkeleton() {
   );
 }
 
-/** Title with actions, a filter row, a list of rows — Planner, Thoughts. */
-export function ListSkeleton({ narrow = false }: { narrow?: boolean }) {
-  return (
-    <div
-      className={`mx-auto w-full flex-1 animate-pulse px-4 pt-5 sm:px-6 sm:pt-6 ${
-        narrow ? "max-w-2xl" : "max-w-4xl"
-      }`}
-      aria-hidden
-    >
+/**
+ * Title with actions, a filter row, a list of rows — Planner, Thoughts. The
+ * planner's version is one narrow column that, on a wide screen, gets its
+ * sidebar beside it.
+ */
+export function ListSkeleton({ sidebar = false }: { sidebar?: boolean }) {
+  const list = (
+    <>
       <div className="flex items-center gap-2.5">
         <div className="h-9 w-36 rounded-xl bg-neutral-900" />
         <div className="ml-auto h-9 w-24 rounded-xl bg-neutral-900" />
@@ -44,6 +43,28 @@ export function ListSkeleton({ narrow = false }: { narrow?: boolean }) {
           <div key={i} className={`h-[4.5rem] ${block}`} />
         ))}
       </div>
+    </>
+  );
+  return (
+    <div
+      className={`mx-auto w-full flex-1 animate-pulse px-4 pt-5 sm:px-6 sm:pt-6 ${
+        sidebar ? "max-w-2xl lg:max-w-7xl" : "max-w-4xl"
+      }`}
+      aria-hidden
+    >
+      {sidebar ? (
+        <div className="lg:grid lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-10 xl:grid-cols-[15rem_minmax(0,1fr)] xl:gap-14">
+          <div className="hidden flex-col gap-2 lg:flex">
+            <div className="h-8 rounded-[0.625rem] bg-neutral-900" />
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="mt-1 h-7 rounded-lg bg-neutral-900" />
+            ))}
+          </div>
+          <div className="min-w-0">{list}</div>
+        </div>
+      ) : (
+        list
+      )}
     </div>
   );
 }

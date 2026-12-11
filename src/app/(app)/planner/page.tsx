@@ -39,7 +39,7 @@ export default async function PlannerPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {!sb && <SetupBanner />}
-      <ClientOnly fallback={<ListSkeleton narrow />}>
+      <ClientOnly fallback={<ListSkeleton sidebar />}>
         <PlannerView
           initialEntries={entries}
           initialCategories={categories}
