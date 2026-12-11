@@ -74,7 +74,8 @@ function isDone(entry: Entry) {
 
 /** "Wed 11" plus the time for a timed entry — where it sits in the week. */
 function whenLabel(entry: Entry): string {
-  if (!entry.start_at) return "";
+  // A task planned for the week, not for a day.
+  if (!entry.start_at) return entry.plan_week ? "Any day this week" : "";
   const start = new Date(entry.start_at);
   const day = `${WEEKDAYS_SHORT[(start.getDay() + 6) % 7]} ${start.getDate()}`;
   if (entry.all_day) return day;
@@ -149,6 +150,8 @@ export default function WeekPlan({
     const backlog: Entry[] = [];
     const tasks: Entry[] = [];
     const events: Entry[] = [];
+    // Week-planned tasks still open from a week that is over.
+    const lateTasks = new Set<string>();
     for (const e of entries) {
       if (e.type === "todo") {
         if (e.plan_week === key) todos.push(e);
@@ -158,7 +161,17 @@ export default function WeekPlan({
         else if (isCurrent && e.plan_week < key) leftovers.push(e);
         continue;
       }
-      if (!e.start_at) continue;
+      if (!e.start_at) {
+        // A task given a week rather than a date: on that week's plan.
+        if (e.type === "task" && e.plan_week) {
+          if (e.plan_week === key) tasks.push(e);
+          else if (isCurrent && e.status === "active" && e.plan_week < key) {
+            tasks.push(e);
+            lateTasks.add(e.id);
+          }
+        }
+        continue;
+      }
       const start = new Date(e.start_at).getTime();
       const end = e.end_at ? new Date(e.end_at).getTime() : start + 1;
       if (start >= weekEnd || end <= from) continue;
@@ -180,7 +193,13 @@ export default function WeekPlan({
     backlog.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
     const byStart = (a: Entry, b: Entry) =>
       (a.start_at ?? "") < (b.start_at ?? "") ? -1 : 1;
-    tasks.sort(byStart);
+    // Dated tasks in time order, then the ones for "any day this week".
+    tasks.sort(
+      (a, b) =>
+        Number(!a.start_at) - Number(!b.start_at) ||
+        rank(a) - rank(b) ||
+        byStart(a, b),
+    );
     events.sort(byStart);
 
     // Cancelled items are out of the count: they are neither done nor owed.
@@ -193,6 +212,7 @@ export default function WeekPlan({
       leftovers,
       backlog,
       tasks,
+      lateTasks,
       events,
       todoTotal: todoCounted.length,
       todoDone: todoCounted.filter(isDone).length,
@@ -209,7 +229,8 @@ export default function WeekPlan({
       const to = addDays(day, 1).getTime();
       const colors: string[] = [];
       for (const e of [...data.events, ...data.tasks]) {
-        const start = new Date(e.start_at!).getTime();
+        if (!e.start_at) continue; // planned for the week, not for a day
+        const start = new Date(e.start_at).getTime();
         const end = e.end_at ? new Date(e.end_at).getTime() : start + 1;
         if (start >= to || end <= from) continue;
         colors.push(
@@ -279,7 +300,7 @@ export default function WeekPlan({
       }
     >
       {variant === "panel" && (
-        <div className="flex shrink-0 items-center gap-1 pb-1 pl-5 pr-2 pt-3">
+        <div className="flex shrink-0 items-center gap-1 pb-1 pl-5 pr-2 pt-3 2xl:pl-6 2xl:pr-3 2xl:pt-4">
           <div className="min-w-0 flex-1">
             <p className="section-label">Week plan</p>
             <h2 className="flex items-baseline gap-2 truncate text-lg font-semibold text-neutral-50">
@@ -306,7 +327,7 @@ export default function WeekPlan({
       <div
         className={
           variant === "panel"
-            ? "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-2"
+            ? "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-2 2xl:px-5"
             : "mx-auto w-full max-w-xl px-4 pt-4 pb-page"
         }
       >
@@ -342,7 +363,7 @@ export default function WeekPlan({
             </div>
           </div>
 
-          {variant === "page" && (
+          {/* The week at a glance — on the phone page and in the desktop panel. */}
             <div
               className="grid grid-cols-7 border-t border-neutral-800 px-1.5 pb-2 pt-1.5"
               role="group"
@@ -389,7 +410,6 @@ export default function WeekPlan({
                 );
               })}
             </div>
-          )}
         </div>
 
         {/* ---- this week's to-dos ---- */}
@@ -544,17 +564,47 @@ export default function WeekPlan({
             className="mt-4"
           >
             <ul className="card list-group overflow-hidden">
-              {data.tasks.map((entry) => (
-                <Row
-                  key={entry.id}
-                  entry={entry}
-                  meta={[whenLabel(entry), project(entry)?.name]
-                    .filter(Boolean)
-                    .join(" · ")}
-                  onOpen={() => onOpenEntry(entry)}
-                  onToggle={() => onToggle(entry)}
-                />
-              ))}
+              {data.tasks.map((entry) => {
+                const late = data.lateTasks.has(entry.id);
+                const byWeek = !entry.start_at && entry.status === "active";
+                return (
+                  <Row
+                    key={entry.id}
+                    entry={entry}
+                    flag={late ? `KW ${isoWeek(fromDateKey(entry.plan_week!))}` : undefined}
+                    meta={[late ? "" : whenLabel(entry), project(entry)?.name]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    onOpen={() => onOpenEntry(entry)}
+                    onToggle={() => onToggle(entry)}
+                    action={
+                      byWeek &&
+                      (late ? (
+                        <button
+                          type="button"
+                          onClick={() => onMoveTodos([entry], key)}
+                          className="icon-btn"
+                          aria-label={`Move to KW ${kw}: ${entry.title}`}
+                          title={`Move to KW ${kw}`}
+                        >
+                          <Plus className="h-[18px] w-[18px]" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onMoveTodos([entry], toDateKey(nextWeek))}
+                          disabled={entry.id.startsWith("temp-")}
+                          className="icon-btn disabled:opacity-40"
+                          aria-label={`Move to KW ${isoWeek(nextWeek)}: ${entry.title}`}
+                          title={`Not this week — move to KW ${isoWeek(nextWeek)}`}
+                        >
+                          <ChevronsRight className="h-[18px] w-[18px]" />
+                        </button>
+                      ))
+                    }
+                  />
+                );
+              })}
             </ul>
           </Section>
         )}

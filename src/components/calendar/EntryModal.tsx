@@ -25,6 +25,7 @@ import {
   startOfDay,
   startOfWeek,
   toDateKey,
+  weekKey,
   WEEKDAYS_SHORT,
   withMinutes,
 } from "@/lib/dates";
@@ -502,6 +503,11 @@ export default function EntryModal({
     startOfDay(addMinutes(initial.start, Math.max(initial.durationMin - 1, 0))),
   );
   const [planWeek, setPlanWeek] = useState<string | null>(initial.planWeek);
+  // A task can be planned for a calendar week instead of a date (the default
+  // stays a date).
+  const [byWeek, setByWeek] = useState(
+    initial.type === "task" && !initial.scheduled && Boolean(initial.planWeek),
+  );
 
   /** Which date is being picked from the full month, if any. */
   const [picker, setPicker] = useState<"start" | "end" | null>(null);
@@ -577,6 +583,16 @@ export default function EntryModal({
     else if (type === "goal") setAllDay(initial.allDay);
     // Todos never sit on the calendar.
     if (t === "todo") setStartDate(null);
+    // Only tasks are planned by week instead of by date.
+    if (t !== "task") setByWeek(false);
+  }
+
+  /** Task: plan it for a day (with a time) or for a calendar week. */
+  function chooseWeekMode(on: boolean) {
+    setPicker(null);
+    setError(null);
+    if (on && !planWeek) setPlanWeek(weekKey(startDate ?? new Date()));
+    setByWeek(on);
   }
 
   function submit(e: React.FormEvent) {
@@ -598,6 +614,8 @@ export default function EntryModal({
       if (initial.type === "todo" && initial.deadline) {
         endAt = addDays(startOfDay(initial.deadline), 1).toISOString();
       }
+    } else if (type === "task" && byWeek) {
+      // Planned for a calendar week (or none): no date, no time.
     } else if (startDate && allDay) {
       // Date-only entry: covers start day through the (inclusive) end day.
       startAt = startOfDay(startDate).toISOString();
@@ -624,7 +642,7 @@ export default function EntryModal({
       endAt,
       allDay: allDayOut,
       description: description.replace(/<[^>]*>/g, "").trim() ? description : null,
-      planWeek: type === "todo" ? planWeek : null,
+      planWeek: type === "todo" || (type === "task" && byWeek) ? planWeek : null,
     });
   }
 
@@ -768,156 +786,189 @@ export default function EntryModal({
               </section>
             ) : (
               <section className="flex flex-col gap-2.5" aria-label="When">
-                <p className="section-label">When</p>
-                <DayStrip
-                  value={startDate}
-                  onPick={(day) => {
-                    pickStart(day);
-                    setPicker(null);
-                  }}
-                  // Events must be dated; tasks and goals may wait.
-                  noneLabel={type === "event" ? undefined : "No date"}
-                  onNone={() => {
-                    setStartDate(null);
-                    setPicker(null);
-                  }}
-                  calendarOpen={picker === "start"}
-                  onToggleCalendar={() =>
-                    setPicker((p) => (p === "start" ? null : "start"))
-                  }
-                />
-                {picker === "start" && (
-                  <InlineCalendar
-                    value={startDate}
-                    onChange={(day) => {
-                      pickStart(day);
-                      setPicker(null);
-                    }}
-                  />
-                )}
-
-                {startDate && start && end ? (
-                  <div className="divide-y divide-neutral-700/60 rounded-2xl bg-neutral-800 px-4">
-                    <Switch
-                      checked={allDay}
-                      onChange={(on) => {
-                        setAllDay(on);
+                <div className="flex min-h-8 items-center justify-between gap-3">
+                  <p className="section-label">When</p>
+                  {type === "task" && (
+                    <div className="segmented" role="group" aria-label="Plan by">
+                      <button
+                        type="button"
+                        onClick={() => chooseWeekMode(false)}
+                        aria-pressed={!byWeek}
+                      >
+                        Date
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => chooseWeekMode(true)}
+                        aria-pressed={byWeek}
+                      >
+                        Week
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {type === "task" && byWeek ? (
+                  <>
+                    <WeekStrip value={planWeek} onPick={setPlanWeek} />
+                    <p className="text-xs leading-relaxed text-neutral-500">
+                      {planWeek
+                        ? "Any day that week — it shows on the week’s plan, not at a time in the calendar."
+                        : "Without a week it waits under “To plan”."}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <DayStrip
+                      value={startDate}
+                      onPick={(day) => {
+                        pickStart(day);
                         setPicker(null);
                       }}
-                      label="All day"
-                      className="min-h-[3.25rem]"
+                      // Events must be dated; tasks and goals may wait.
+                      noneLabel={type === "event" ? undefined : "No date"}
+                      onNone={() => {
+                        setStartDate(null);
+                        setPicker(null);
+                      }}
+                      calendarOpen={picker === "start"}
+                      onToggleCalendar={() =>
+                        setPicker((p) => (p === "start" ? null : "start"))
+                      }
                     />
-
-                    <div className={rowClass}>
-                      <span className="text-sm font-medium text-neutral-200">Starts</span>
-                      <span className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPicker((p) => (p === "start" ? null : "start"))
-                          }
-                          aria-expanded={picker === "start"}
-                          className="rounded-lg px-1.5 py-2 text-sm text-neutral-300 transition-opacity active:opacity-50"
-                        >
-                          {dayLabel(startDate)}
-                        </button>
-                        {!allDay && (
-                          <TimeSelect
-                            label="Start time"
-                            value={startMin}
-                            onChange={(min) => {
-                              setStartMin(min);
-                              setTimeChosen(true);
-                            }}
-                          />
-                        )}
-                      </span>
-                    </div>
-
-                    <div>
-                      <div className={rowClass}>
-                        <span className="text-sm font-medium text-neutral-200">Ends</span>
-                        <span className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPicker((p) => (p === "end" ? null : "end"))
-                            }
-                            aria-expanded={picker === "end"}
-                            className={`rounded-lg px-1.5 py-2 text-sm transition-opacity active:opacity-50 ${
-                              endInvalid ? "text-accent-bright" : "text-neutral-300"
-                            }`}
-                          >
-                            {dayLabel(allDay ? shownAllDayEnd : end)}
-                          </button>
-                          {!allDay && (
-                            <TimeSelect
-                              label="End time"
-                              value={minutesSinceMidnight(end)}
-                              invalid={endInvalid}
-                              onChange={(min) => pickEnd(withMinutes(end, min))}
-                            />
-                          )}
-                        </span>
-                      </div>
-                      {endInvalid && (
-                        <p
-                          ref={endErrorRef}
-                          role="alert"
-                          className="-mt-1 pb-3 text-right text-xs font-medium text-accent-bright"
-                        >
-                          The end has to be after the start.
-                        </p>
-                      )}
-                      {picker === "end" && (
-                        <div className="pb-3">
-                          <InlineCalendar
-                            value={allDay ? shownAllDayEnd : end}
-                            onChange={(day) => {
-                              if (allDay) {
-                                // An end before the start pulls the start along.
-                                const d = startOfDay(day);
-                                if (d.getTime() < startDate.getTime()) setStartDate(d);
-                                setAllDayEnd(d);
-                              } else {
-                                pickEnd(withMinutes(day, minutesSinceMidnight(end)));
-                              }
-                              setPicker(null);
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    {!allDay && (
-                      <div
-                        ref={durationRow}
-                        className="chip-scroller relative py-2.5"
-                        role="group"
-                        aria-label="Duration"
-                      >
-                        {/* The entry's own length is always on the list, even
-                            when it isn't a preset (dragged to 2.5 h, say). */}
-                        {(durationMin > 0 ? withValue(DURATIONS, durationMin) : DURATIONS).map(
-                          (minutes) => (
-                            <button
-                              key={minutes}
-                              type="button"
-                              onClick={() => setDurationMin(minutes)}
-                              aria-pressed={durationMin === minutes}
-                              className={`${pickChip} flex-1 justify-center whitespace-nowrap bg-neutral-700/70 px-2.5 text-neutral-200`}
-                            >
-                              {durationLabel(minutes)}
-                            </button>
-                          ),
-                        )}
-                      </div>
+                    {picker === "start" && (
+                      <InlineCalendar
+                        value={startDate}
+                        onChange={(day) => {
+                          pickStart(day);
+                          setPicker(null);
+                        }}
+                      />
                     )}
-                  </div>
-                ) : (
-                  <p className="text-xs leading-relaxed text-neutral-500">
-                    Without a date it waits under “To plan”.
-                  </p>
+
+                    {startDate && start && end ? (
+                      <div className="divide-y divide-neutral-700/60 rounded-2xl bg-neutral-800 px-4">
+                        <Switch
+                          checked={allDay}
+                          onChange={(on) => {
+                            setAllDay(on);
+                            setPicker(null);
+                          }}
+                          label="All day"
+                          className="min-h-[3.25rem]"
+                        />
+
+                        <div className={rowClass}>
+                          <span className="text-sm font-medium text-neutral-200">Starts</span>
+                          <span className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPicker((p) => (p === "start" ? null : "start"))
+                              }
+                              aria-expanded={picker === "start"}
+                              className="rounded-lg px-1.5 py-2 text-sm text-neutral-300 transition-opacity active:opacity-50"
+                            >
+                              {dayLabel(startDate)}
+                            </button>
+                            {!allDay && (
+                              <TimeSelect
+                                label="Start time"
+                                value={startMin}
+                                onChange={(min) => {
+                                  setStartMin(min);
+                                  setTimeChosen(true);
+                                }}
+                              />
+                            )}
+                          </span>
+                        </div>
+
+                        <div>
+                          <div className={rowClass}>
+                            <span className="text-sm font-medium text-neutral-200">Ends</span>
+                            <span className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPicker((p) => (p === "end" ? null : "end"))
+                                }
+                                aria-expanded={picker === "end"}
+                                className={`rounded-lg px-1.5 py-2 text-sm transition-opacity active:opacity-50 ${
+                                  endInvalid ? "text-accent-bright" : "text-neutral-300"
+                                }`}
+                              >
+                                {dayLabel(allDay ? shownAllDayEnd : end)}
+                              </button>
+                              {!allDay && (
+                                <TimeSelect
+                                  label="End time"
+                                  value={minutesSinceMidnight(end)}
+                                  invalid={endInvalid}
+                                  onChange={(min) => pickEnd(withMinutes(end, min))}
+                                />
+                              )}
+                            </span>
+                          </div>
+                          {endInvalid && (
+                            <p
+                              ref={endErrorRef}
+                              role="alert"
+                              className="-mt-1 pb-3 text-right text-xs font-medium text-accent-bright"
+                            >
+                              The end has to be after the start.
+                            </p>
+                          )}
+                          {picker === "end" && (
+                            <div className="pb-3">
+                              <InlineCalendar
+                                value={allDay ? shownAllDayEnd : end}
+                                onChange={(day) => {
+                                  if (allDay) {
+                                    // An end before the start pulls the start along.
+                                    const d = startOfDay(day);
+                                    if (d.getTime() < startDate.getTime()) setStartDate(d);
+                                    setAllDayEnd(d);
+                                  } else {
+                                    pickEnd(withMinutes(day, minutesSinceMidnight(end)));
+                                  }
+                                  setPicker(null);
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {!allDay && (
+                          <div
+                            ref={durationRow}
+                            className="chip-scroller relative py-2.5"
+                            role="group"
+                            aria-label="Duration"
+                          >
+                            {/* The entry's own length is always on the list, even
+                                when it isn't a preset (dragged to 2.5 h, say). */}
+                            {(durationMin > 0 ? withValue(DURATIONS, durationMin) : DURATIONS).map(
+                              (minutes) => (
+                                <button
+                                  key={minutes}
+                                  type="button"
+                                  onClick={() => setDurationMin(minutes)}
+                                  aria-pressed={durationMin === minutes}
+                                  className={`${pickChip} flex-1 justify-center whitespace-nowrap bg-neutral-700/70 px-2.5 text-neutral-200`}
+                                >
+                                  {durationLabel(minutes)}
+                                </button>
+                              ),
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs leading-relaxed text-neutral-500">
+                        Without a date it waits under “To plan”.
+                      </p>
+                    )}
+                  </>
                 )}
               </section>
             )}

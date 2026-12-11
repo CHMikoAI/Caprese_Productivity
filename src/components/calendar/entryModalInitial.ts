@@ -31,7 +31,7 @@ export function editInitial(entry: Entry): EntryModalInitial {
       isTodo && entry.end_at
         ? startOfDay(new Date(new Date(entry.end_at).getTime() - 1))
         : null,
-    planWeek: isTodo ? (entry.plan_week ?? null) : null,
+    planWeek: isTodo || entry.type === "task" ? (entry.plan_week ?? null) : null,
     description: entry.description ?? "",
   };
 }

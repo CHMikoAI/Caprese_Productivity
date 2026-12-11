@@ -6,12 +6,15 @@ import {
   BookOpenText,
   Check,
   CheckCircle2,
+  Flame,
   Gift,
   Layers,
   ListChecks,
+  Minus,
+  Plus,
   Trophy,
 } from "lucide-react";
-import { craftSalad, drawCards, redeemSalad } from "@/app/actions";
+import { craftSalad, drawCards, redeemSalads } from "@/app/actions";
 import PageHeader from "@/components/PageHeader";
 import FlipCard from "@/components/pantry/FlipCard";
 import PantryArt from "@/components/pantry/PantryArt";
@@ -20,11 +23,13 @@ import Toast, { useToast } from "@/components/Toast";
 import { useShortcuts } from "@/lib/useShortcuts";
 import { formatDMY } from "@/lib/dates";
 import {
-  canCraft,
+  craftableCount,
+  formatChf,
   INGREDIENT_META,
   INGREDIENTS,
   PICKS_FOR,
   SALAD_RECIPE,
+  SALAD_VALUE_CHF,
   STREAK_MILESTONE,
   TODO_BATCH,
   type Ingredient,
@@ -36,7 +41,20 @@ type ArtMap = Record<Ingredient | "salad", string>;
 
 type TableCard = { id: string; ingredient: Ingredient; flipped: boolean };
 
-const panelClass = "card";
+/** One redemption: the salads cashed in together (same time, same note). */
+type Redemption = { at: string; note: string | null; count: number };
+
+/** The olive green used for "you have it" — and for money to spend. */
+const MONEY = "text-[#A9C46F]";
+
+const EARN = [
+  { icon: BookOpenText, label: "Journal entry", picks: PICKS_FOR.journal },
+  { icon: CheckCircle2, label: "Task done", picks: PICKS_FOR.task },
+  { icon: Trophy, label: "Goal achieved", picks: PICKS_FOR.goal },
+  { icon: ListChecks, label: `${TODO_BATCH} to-dos done`, picks: PICKS_FOR.todoBatch },
+  { icon: Flame, label: `${STREAK_MILESTONE}-day journal streak`, picks: PICKS_FOR.journalStreak },
+  { icon: Gift, label: "Good week closed", picks: PICKS_FOR.weekReview },
+];
 
 export default function PantryView({
   initialPicks,
@@ -50,7 +68,7 @@ export default function PantryView({
   art: ArtMap;
 }) {
   const router = useRouter();
-  const { message: toast, show: showError, dismiss: dismissToast } = useToast();
+  const { message: toast, show: showToast, dismiss: dismissToast } = useToast();
 
   const [picks, setPicks] = useState(initialPicks);
   const [inventory, setInventory] = useState(initialInventory);
@@ -93,15 +111,20 @@ export default function PantryView({
       if (picks > 0) draw(1);
     },
   });
-  const craftable = canCraft(inventory);
-  const readySalads = useMemo(
-    () => salads.filter((s) => !s.redeemed_at),
-    [salads],
-  );
-  const redeemedSalads = useMemo(
-    () => salads.filter((s) => s.redeemed_at),
-    [salads],
-  );
+
+  const canMake = craftableCount(inventory);
+  const ready = useMemo(() => salads.filter((s) => !s.redeemed_at).length, [salads]);
+  const redemptions = useMemo(() => {
+    const byTime = new Map<string, Redemption>();
+    for (const s of salads) {
+      if (!s.redeemed_at) continue;
+      const group = byTime.get(s.redeemed_at);
+      if (group) group.count += 1;
+      else byTime.set(s.redeemed_at, { at: s.redeemed_at, note: s.reward_note, count: 1 });
+    }
+    return [...byTime.values()].sort((a, b) => (a.at < b.at ? 1 : -1));
+  }, [salads]);
+  const redeemedCount = redemptions.reduce((sum, r) => sum + r.count, 0);
 
   // ----- actions -----
 
@@ -119,7 +142,7 @@ export default function PantryView({
         })),
       );
     } catch {
-      showError("Could not draw cards.");
+      showToast("Could not draw cards.");
     }
     setBusyDraw(false);
   }
@@ -139,57 +162,295 @@ export default function PantryView({
     }
   }
 
-  async function craft() {
-    if (!craftable || busyCraft) return;
+  /** Craft `count` salads, one after the other (each is its own transaction). */
+  async function craft(count: number) {
+    if (count < 1 || busyCraft) return;
     setBusyCraft(true);
+    let made = 0;
     try {
-      const salad = await craftSalad();
-      setInventory((inv) => {
-        const next = { ...inv };
-        for (const ing of INGREDIENTS) next[ing] -= SALAD_RECIPE[ing];
-        return next;
-      });
-      setSalads((list) => [salad, ...list]);
+      for (let i = 0; i < count; i++) {
+        const salad = await craftSalad();
+        made += 1;
+        setInventory((inv) => {
+          const next = { ...inv };
+          for (const ing of INGREDIENTS) next[ing] -= SALAD_RECIPE[ing];
+          return next;
+        });
+        setSalads((list) => [salad, ...list]);
+      }
+    } catch {
+      showToast(made > 0 ? `Crafted ${made}, then something went wrong.` : "Could not craft the salad.");
+    }
+    if (made > 0) {
       setCelebrating(true);
       window.setTimeout(() => setCelebrating(false), 1600);
       router.refresh();
-    } catch {
-      showError("Could not craft the salad.");
     }
     setBusyCraft(false);
   }
 
-  async function redeem(note: string) {
-    const target = [...readySalads].sort((a, b) =>
-      a.created_at < b.created_at ? -1 : 1,
-    )[0];
-    if (!target) return;
+  async function redeem(count: number, note: string) {
     setRedeeming(false);
     const prev = salads;
+    // Optimistic: the oldest ready salads, with one shared time and note.
+    const at = new Date().toISOString();
+    const chosen = new Set(
+      [...salads]
+        .filter((s) => !s.redeemed_at)
+        .sort((a, b) => (a.created_at < b.created_at ? -1 : 1))
+        .slice(0, count)
+        .map((s) => s.id),
+    );
     setSalads((list) =>
       list.map((s) =>
-        s.id === target.id
-          ? {
-              ...s,
-              redeemed_at: new Date().toISOString(),
-              reward_note: note.trim() || null,
-            }
-          : s,
+        chosen.has(s.id) ? { ...s, redeemed_at: at, reward_note: note.trim() || null } : s,
       ),
     );
     try {
-      await redeemSalad(target.id, note);
+      await redeemSalads(count, note);
+      showToast(
+        `${count} ${count === 1 ? "salad" : "salads"} redeemed — enjoy ${formatChf(count * SALAD_VALUE_CHF)}`,
+      );
       router.refresh();
     } catch {
       setSalads(prev);
-      showError("Could not redeem the salad.");
+      showToast("Could not redeem the salads.");
     }
   }
 
   // ----- render -----
 
+  const bank = (
+    <section aria-label="Salads ready" className="card relative overflow-hidden p-5">
+      <div className="flex items-center gap-4">
+        <ArtTile src={art.salad} alt="Caprese salad" size={72} warm />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm text-neutral-400">Ready to redeem</p>
+          <p className="flex items-baseline gap-2">
+            <span
+              key={ready}
+              className="inline-block animate-count-pulse text-4xl font-bold tabular-nums tracking-tight text-neutral-50"
+            >
+              {ready}
+            </span>
+            <span className="text-base font-medium text-neutral-400">
+              {ready === 1 ? "salad" : "salads"}
+            </span>
+          </p>
+          <p className={`text-base font-semibold tabular-nums ${ready > 0 ? MONEY : "text-neutral-500"}`}>
+            ≈ {formatChf(ready * SALAD_VALUE_CHF)}
+          </p>
+        </div>
+      </div>
+      <button
+        onClick={() => setRedeeming(true)}
+        disabled={ready === 0}
+        className="btn-primary mt-4 w-full"
+      >
+        <Gift className="h-4 w-4" />
+        {ready > 1 ? "Redeem salads" : "Redeem salad"}
+      </button>
+      <p className="mt-3 text-xs leading-relaxed text-neutral-500">
+        One salad ≈ {formatChf(SALAD_VALUE_CHF)} to spend on something real — ten make{" "}
+        {formatChf(10 * SALAD_VALUE_CHF)}.
+        {redeemedCount > 0 &&
+          ` ${formatChf(redeemedCount * SALAD_VALUE_CHF)} redeemed so far.`}
+      </p>
+    </section>
+  );
+
+  const drawArea = (
+    <section aria-label="Draw cards" className="card p-5">
+      {table.length === 0 ? (
+        <>
+          <div className="flex items-center gap-4">
+            <MiniDeck art={art.tomato} empty={picks === 0} />
+            <div className="min-w-0 flex-1">
+              <p className="text-base font-semibold text-neutral-50">
+                {picks > 0
+                  ? `${picks} ${picks === 1 ? "card" : "cards"} to draw`
+                  : "No picks right now"}
+              </p>
+              <p className="mt-0.5 text-sm leading-snug text-neutral-400">
+                {picks > 0
+                  ? "Every pick draws one ingredient."
+                  : "Journal, finish tasks and goals to earn picks."}
+              </p>
+            </div>
+          </div>
+          {picks > 0 && (
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                onClick={() => draw(1)}
+                disabled={busyDraw}
+                title="Draw (D)"
+                className="btn-primary"
+              >
+                Draw 1
+              </button>
+              <button
+                onClick={() => draw(picks)}
+                disabled={busyDraw || picks < 2}
+                className="btn-plain"
+              >
+                Draw all {picks}
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-neutral-300">
+            {unflipped > 0
+              ? `Tap a card to flip it — ${unflipped} left.`
+              : "All revealed and added to your ingredients."}
+          </p>
+          <div className="mt-4 grid grid-cols-3 justify-items-center gap-3 sm:grid-cols-4">
+            {table.map((card, i) => (
+              <FlipCard
+                key={card.id}
+                ingredient={card.ingredient}
+                art={art[card.ingredient]}
+                flipped={card.flipped}
+                dealDelay={i * 90}
+                onFlip={() => flip(card.id)}
+              />
+            ))}
+          </div>
+          {unflipped === 0 && (
+            <button onClick={() => setTable([])} className="btn-plain mt-4 w-full">
+              {picks > 0
+                ? `Back to the deck (${picks} ${picks === 1 ? "pick" : "picks"} left)`
+                : "Done"}
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+
+  const missing = INGREDIENTS.filter((ing) => inventory[ing] < SALAD_RECIPE[ing])
+    .map((ing) => `${SALAD_RECIPE[ing] - inventory[ing]} ${INGREDIENT_META[ing].label.toLowerCase()}`)
+    .join(", ");
+
+  const ingredients = (
+    <section aria-label="Ingredients" className="card relative overflow-hidden p-5">
+      {celebrating && <ConfettiBurst />}
+      <h2 className="text-base font-semibold text-neutral-50">Ingredients</h2>
+      <ul className="mt-4 grid grid-cols-4 gap-2 sm:gap-3">
+        {INGREDIENTS.map((ing) => {
+          const have = inventory[ing];
+          const need = SALAD_RECIPE[ing];
+          const met = have >= need;
+          return (
+            <li key={ing} className="flex min-w-0 flex-col items-center text-center">
+              <span className="relative w-full max-w-[5.5rem]">
+                <ArtTile src={art[ing]} alt={INGREDIENT_META[ing].label} fluid />
+                {met && (
+                  <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-[#86A34A] text-white ring-2 ring-neutral-900">
+                    <Check className="h-3 w-3" strokeWidth={3} />
+                  </span>
+                )}
+              </span>
+              <p className="mt-2 text-sm font-semibold tabular-nums text-neutral-100">
+                <span key={have} className="inline-block animate-count-pulse">
+                  {have}
+                </span>
+                <span className="font-normal text-neutral-500">/{need}</span>
+              </p>
+              <p className="w-full truncate text-xs text-neutral-500">
+                {INGREDIENT_META[ing].label}
+              </p>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="mt-5 flex items-center gap-3 border-t border-neutral-800 pt-4">
+        <ArtTile
+          src={art.salad}
+          alt=""
+          size={48}
+          warm
+          className={celebrating ? "animate-pop-in" : ""}
+        />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-neutral-100">Caprese salad</p>
+          <p className="truncate text-xs text-neutral-500">
+            {canMake > 1
+              ? `Enough for ${canMake} salads`
+              : canMake === 1
+                ? "Ready to craft"
+                : `Missing ${missing}`}
+          </p>
+        </div>
+        {canMake > 1 && (
+          <button
+            onClick={() => craft(canMake)}
+            disabled={busyCraft}
+            className="btn-plain shrink-0 px-3.5"
+          >
+            All {canMake}
+          </button>
+        )}
+        <button
+          onClick={() => craft(1)}
+          disabled={canMake === 0 || busyCraft}
+          className={`shrink-0 px-4 ${canMake > 0 ? "btn-primary" : "btn-plain"}`}
+        >
+          {busyCraft ? "Crafting…" : "Craft"}
+        </button>
+      </div>
+    </section>
+  );
+
+  const earn = (
+    <section aria-label="How to earn picks">
+      <h2 className="px-1 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+        How to earn picks
+      </h2>
+      <ul className="card list-group mt-2 overflow-hidden">
+        {EARN.map(({ icon: Icon, label, picks: n }) => (
+          <li key={label} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+            <Icon className="h-4 w-4 shrink-0 text-neutral-500" />
+            <span className="min-w-0 flex-1 text-neutral-200">{label}</span>
+            <span className="shrink-0 font-semibold tabular-nums text-neutral-100">+{n}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+
+  const history =
+    redemptions.length > 0 ? (
+      <section aria-label="Redeemed">
+        <h2 className="flex items-baseline justify-between px-1 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+          Redeemed
+          <span className={`normal-case tracking-normal ${MONEY}`}>
+            {formatChf(redeemedCount * SALAD_VALUE_CHF)}
+          </span>
+        </h2>
+        <ul className="card list-group mt-2 overflow-hidden">
+          {redemptions.map((r) => (
+            <li key={r.at} className="flex items-center gap-3 px-4 py-3">
+              <ArtTile src={art.salad} alt="" size={36} warm />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm text-neutral-100">{r.note || "A treat"}</p>
+                <p className="text-xs text-neutral-500">
+                  {formatDMY(new Date(r.at))} · {r.count} {r.count === 1 ? "salad" : "salads"}
+                </p>
+              </div>
+              <span className={`shrink-0 text-sm font-semibold tabular-nums ${MONEY}`}>
+                {formatChf(r.count * SALAD_VALUE_CHF)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ) : null;
+
   return (
-    <div className="mx-auto w-full max-w-4xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6">
+    <div className="mx-auto w-full max-w-xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6 lg:max-w-5xl">
       <PageHeader
         title="Pantry"
         meta={
@@ -206,283 +467,21 @@ export default function PantryView({
         }
       />
 
-      {/* ---- draw area ---- */}
-      <section className={`mt-4 ${panelClass} p-5`}>
-        {table.length === 0 ? (
-          picks > 0 ? (
-            <div className="flex flex-col items-center gap-4 py-6 sm:flex-row sm:justify-center sm:gap-8">
-              {/* deck */}
-              <div className="relative h-44 w-32">
-                <div className="absolute inset-0 -rotate-6 rounded-2xl border border-neutral-800 bg-neutral-900" />
-                <div className="absolute inset-0 rotate-3 rounded-2xl border border-neutral-800 bg-neutral-900" />
-                <div className="absolute inset-0 flex items-center justify-center rounded-2xl border border-neutral-700 bg-neutral-900 bg-[repeating-linear-gradient(45deg,transparent,transparent_10px,rgba(255,255,255,0.03)_10px,rgba(255,255,255,0.03)_20px)]">
-                  <span className="flex h-14 w-14 items-center justify-center rounded-full border border-neutral-700/80 bg-neutral-950/60">
-                    <PantryArt src={art.tomato} alt="" size={36} />
-                  </span>
-                </div>
-              </div>
-              <div className="flex flex-col items-center gap-2 sm:items-start">
-                <p className="text-sm text-neutral-300">
-                  {picks === 1 ? "One card is" : `${picks} cards are`} waiting
-                  for you.
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => draw(1)}
-                    disabled={busyDraw}
-                    title="Draw (D)"
-                    className="btn-primary"
-                  >
-                    Draw 1 card
-                  </button>
-                  {picks > 1 && (
-                    <button
-                      onClick={() => draw(picks)}
-                      disabled={busyDraw}
-                      className="btn-plain"
-                    >
-                      Draw all {picks}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="py-6 text-center">
-              <p className="text-sm text-neutral-400">
-                No picks right now — go earn some.
-              </p>
-            </div>
-          )
-        ) : (
-          <div>
-            <p className="text-sm text-neutral-300">
-              {unflipped > 0
-                ? `Tap a card to flip it — ${unflipped} left.`
-                : "All revealed and added to your pantry."}
-            </p>
-            <div className="mt-4 flex flex-wrap justify-center gap-3 sm:justify-start">
-              {table.map((card, i) => (
-                <FlipCard
-                  key={card.id}
-                  ingredient={card.ingredient}
-                  art={art[card.ingredient]}
-                  flipped={card.flipped}
-                  dealDelay={i * 90}
-                  onFlip={() => flip(card.id)}
-                />
-              ))}
-            </div>
-            {unflipped === 0 && picks > 0 && (
-              <button
-                onClick={() => setTable([])}
-                className="btn-plain mt-4"
-              >
-                Back to the deck ({picks} {picks === 1 ? "pick" : "picks"} left)
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* how to earn */}
-        <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-neutral-800/80 pt-4 text-xs text-neutral-500">
-          <span className="flex items-center gap-1.5">
-            <BookOpenText className="h-3.5 w-3.5" />
-            Journal entry +{PICKS_FOR.journal}
-          </span>
-          <span className="flex items-center gap-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Task done +{PICKS_FOR.task}
-          </span>
-          <span className="flex items-center gap-1.5">
-            <Trophy className="h-3.5 w-3.5" />
-            Goal achieved +{PICKS_FOR.goal}
-          </span>
-          <span className="flex items-center gap-1.5">
-            <ListChecks className="h-3.5 w-3.5" />
-            {TODO_BATCH} to-dos done +{PICKS_FOR.todoBatch}
-          </span>
-          <span className="flex items-center gap-1.5">
-            <Gift className="h-3.5 w-3.5" />
-            {STREAK_MILESTONE}-day journal streak +{PICKS_FOR.journalStreak}
-          </span>
+      {/* One column on a phone; side by side on a wide screen. */}
+      <div className="mt-4 grid gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
+        <div className="flex min-w-0 flex-col gap-4">
+          {bank}
+          {drawArea}
+          {earn}
         </div>
-      </section>
-
-      {/* ---- inventory + craft ---- */}
-      <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_20rem]">
-        <section>
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
-            Ingredients
-          </h2>
-          <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {INGREDIENTS.map((ing) => {
-              const have = inventory[ing];
-              const need = SALAD_RECIPE[ing];
-              const pct = Math.min(100, (have / need) * 100);
-              return (
-                <div key={ing} className={`${panelClass} p-4`}>
-                  {/* aspect-square keeps the art frame (and the image inside)
-                      a true square no matter how wide the grid cell gets */}
-                  <div className="mx-auto aspect-square w-full max-w-28 rounded-xl bg-[#F6F1E7] p-2">
-                    <PantryArt
-                      src={art[ing]}
-                      alt={INGREDIENT_META[ing].label}
-                      size={112}
-                      className="h-full w-full object-contain"
-                    />
-                  </div>
-                  <p className="mt-3 flex items-baseline gap-1.5">
-                    <span
-                      key={have}
-                      className="inline-block animate-count-pulse text-xl font-semibold text-neutral-100"
-                    >
-                      {have}
-                    </span>
-                    <span className="text-xs text-neutral-500">
-                      {INGREDIENT_META[ing].label}
-                    </span>
-                  </p>
-                  <div className="mt-2 h-1 overflow-hidden rounded-full bg-neutral-800">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${have >= need ? "bg-[#86A34A]" : "bg-accent/70"}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <p className="mt-1 text-[11px] text-neutral-600">
-                    {Math.min(have, need)} / {need} for a salad
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <section>
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
-            Craft
-          </h2>
-          <div className={`relative mt-2 overflow-hidden ${panelClass} p-5`}>
-            {celebrating && <ConfettiBurst />}
-            <div className="flex items-center gap-4">
-              <div
-                className={`h-20 w-20 shrink-0 rounded-xl bg-[#F6F1E7] p-1.5 ${celebrating ? "animate-pop-in" : ""}`}
-              >
-                <PantryArt
-                  src={art.salad}
-                  alt="Caprese salad"
-                  size={80}
-                  className="h-full w-full object-contain"
-                />
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-neutral-100">
-                  Caprese salad
-                </p>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {INGREDIENTS.map((ing) => {
-                    const met = inventory[ing] >= SALAD_RECIPE[ing];
-                    return (
-                      <span
-                        key={ing}
-                        className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${
-                          met
-                            ? "border-[#86A34A]/60 text-[#A9C46F]"
-                            : "border-neutral-700 text-neutral-500"
-                        }`}
-                      >
-                        {met && <Check className="h-3 w-3" />}
-                        {SALAD_RECIPE[ing]}× {INGREDIENT_META[ing].label}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-            <button
-              onClick={craft}
-              disabled={!craftable || busyCraft}
-              className="btn-primary mt-4 w-full"
-            >
-              {busyCraft ? "Crafting…" : "Craft salad"}
-            </button>
-          </div>
-        </section>
+        <div className="flex min-w-0 flex-col gap-4 lg:gap-6">
+          {ingredients}
+          {history}
+        </div>
       </div>
 
-      {/* ---- salads ---- */}
-      <section className="mt-8">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
-          Salads
-          <span className="ml-2 font-normal text-neutral-600">
-            {readySalads.length} ready
-          </span>
-        </h2>
-
-        {readySalads.length === 0 && redeemedSalads.length === 0 && (
-          <p className="mt-2 px-4 py-8 text-center text-sm text-neutral-500">
-            No salads yet. Collect ingredients and craft your first one.
-          </p>
-        )}
-
-        {readySalads.length > 0 && (
-          <div className={`mt-2 flex flex-wrap items-center gap-4 ${panelClass} p-5`}>
-            <div className="flex items-center">
-              {readySalads.slice(0, 4).map((s, i) => (
-                <div
-                  key={s.id}
-                  className={`h-14 w-14 overflow-hidden rounded-full border-2 border-neutral-900 bg-[#F6F1E7] p-1 ${i > 0 ? "-ml-4" : ""} ${i === 0 ? "animate-pop-in" : ""}`}
-                >
-                  <PantryArt
-                    src={art.salad}
-                    alt="Caprese salad"
-                    size={56}
-                    className="h-full w-full object-contain"
-                  />
-                </div>
-              ))}
-              {readySalads.length > 4 && (
-                <span className="-ml-4 flex h-14 w-14 items-center justify-center rounded-full border-2 border-neutral-900 bg-neutral-800 text-xs font-medium text-neutral-300">
-                  +{readySalads.length - 4}
-                </span>
-              )}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm text-neutral-200">
-                {readySalads.length === 1
-                  ? "One salad ready — treat yourself to something."
-                  : `${readySalads.length} salads ready — treat yourself to something.`}
-              </p>
-            </div>
-            <button onClick={() => setRedeeming(true)} className="btn-primary">
-              <Gift className="h-4 w-4" />
-              Redeem one
-            </button>
-          </div>
-        )}
-
-        {redeemedSalads.length > 0 && (
-          <ul className="mt-4 flex flex-col gap-1">
-            {redeemedSalads.map((s) => (
-              <li
-                key={s.id}
-                className="flex items-center gap-3 rounded-xl px-3 py-2 text-sm text-neutral-500 transition-colors hover:bg-neutral-900/70"
-              >
-                <PantryArt src={art.salad} alt="" size={24} className="opacity-60" />
-                <span className="w-24 shrink-0 text-xs">
-                  {s.redeemed_at ? formatDMY(new Date(s.redeemed_at)) : ""}
-                </span>
-                <span className="min-w-0 flex-1 truncate">
-                  {s.reward_note || "Redeemed"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
       {redeeming && (
-        <RedeemModal onConfirm={redeem} onClose={() => setRedeeming(false)} />
+        <RedeemSheet ready={ready} onConfirm={redeem} onClose={() => setRedeeming(false)} />
       )}
 
       <Toast message={toast} onDismiss={dismissToast} />
@@ -490,46 +489,160 @@ export default function PantryView({
   );
 }
 
-function RedeemModal({
+/**
+ * An illustration in its tile. The tile has a fixed size (or fills its
+ * column, `fluid`, as a square); the art inside is scaled to fit and keeps
+ * its proportions.
+ */
+function ArtTile({
+  src,
+  alt,
+  size,
+  fluid = false,
+  warm = false,
+  className = "",
+}: {
+  src: string;
+  alt: string;
+  size?: number;
+  fluid?: boolean;
+  /** The cream plate colour (salads); ingredients sit on the dark card tone. */
+  warm?: boolean;
+  className?: string;
+}) {
+  return (
+    <span
+      className={`flex shrink-0 items-center justify-center rounded-2xl ${
+        warm ? "bg-[#F6F1E7]" : "bg-neutral-800/80"
+      } ${fluid ? "aspect-square w-full p-2.5" : ""} ${className}`}
+      // Fixed tiles get their padding in px: a percentage would be taken from
+      // the parent's width, not the tile's, and squeeze the art out.
+      style={
+        fluid
+          ? undefined
+          : { width: size, height: size, padding: Math.round((size ?? 48) * 0.1) }
+      }
+    >
+      <PantryArt
+        src={src}
+        alt={alt}
+        size={fluid ? 96 : (size ?? 48)}
+        className="h-full w-full object-contain"
+      />
+    </span>
+  );
+}
+
+/** The face-down deck, small. */
+function MiniDeck({ art, empty }: { art: string; empty: boolean }) {
+  return (
+    <span className={`relative h-[5.5rem] w-16 shrink-0 ${empty ? "opacity-40" : ""}`} aria-hidden>
+      <span className="absolute inset-0 -rotate-6 rounded-xl border border-neutral-700/70 bg-neutral-800" />
+      <span className="absolute inset-0 rotate-3 rounded-xl border border-neutral-700/70 bg-neutral-800" />
+      <span className="absolute inset-0 flex items-center justify-center rounded-xl border border-neutral-600 bg-neutral-800 bg-[repeating-linear-gradient(45deg,transparent,transparent_6px,rgba(255,255,255,0.04)_6px,rgba(255,255,255,0.04)_12px)]">
+        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-neutral-950/60">
+          <PantryArt src={art} alt="" size={22} className="h-[22px] w-[22px] object-contain" />
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** Choose how many salads to cash in, see what they are worth, say what for. */
+function RedeemSheet({
+  ready,
   onConfirm,
   onClose,
 }: {
-  onConfirm: (note: string) => void;
+  ready: number;
+  onConfirm: (count: number, note: string) => void;
   onClose: () => void;
 }) {
+  const [count, setCount] = useState(1);
   const [note, setNote] = useState("");
+  const quick = [...new Set([1, 2, 5, 10].filter((n) => n < ready).concat(ready))];
+  const set = (n: number) => setCount(Math.min(ready, Math.max(1, n)));
+
   return (
     <Sheet
-      title="Redeem a salad"
-      icon={<Gift className="h-5 w-5 shrink-0 text-accent" />}
+      title="Redeem salads"
       onClose={onClose}
       onSubmit={(e) => {
         e.preventDefault();
-        onConfirm(note);
+        onConfirm(count, note);
       }}
+      submitLabel="Redeem"
       footer={(close) => (
         <div className="ml-auto flex gap-2">
           <button type="button" onClick={close} className="btn-ghost">
             Cancel
           </button>
           <button type="submit" className="btn-primary">
-            Redeem
+            Redeem {count}
           </button>
         </div>
       )}
     >
-      <p className="text-sm text-neutral-400">
-        One salad, one private treat. What are you claiming?
-      </p>
-      <textarea
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        placeholder="e.g. movie night, a fancy coffee, new book…"
-        aria-label="What you are treating yourself to"
-        rows={2}
-        autoFocus
-        className="field mt-3 resize-none leading-relaxed"
-      />
+      <div className="flex items-center justify-center gap-6 pt-2">
+        <button
+          type="button"
+          onClick={() => set(count - 1)}
+          disabled={count <= 1}
+          aria-label="One less"
+          className="flex h-12 w-12 items-center justify-center rounded-full bg-neutral-800 text-neutral-100 transition-opacity active:opacity-60 disabled:opacity-30"
+        >
+          <Minus className="h-5 w-5" />
+        </button>
+        <div className="w-24 text-center" aria-live="polite">
+          <p className="text-5xl font-bold tabular-nums tracking-tight text-neutral-50">{count}</p>
+          <p className="text-sm text-neutral-400">
+            {count === 1 ? "salad" : "salads"} of {ready}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => set(count + 1)}
+          disabled={count >= ready}
+          aria-label="One more"
+          className="flex h-12 w-12 items-center justify-center rounded-full bg-neutral-800 text-neutral-100 transition-opacity active:opacity-60 disabled:opacity-30"
+        >
+          <Plus className="h-5 w-5" />
+        </button>
+      </div>
+
+      {quick.length > 1 && (
+        <div className="mt-4 flex flex-wrap justify-center gap-2" role="group" aria-label="Quick amounts">
+          {quick.map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => set(n)}
+              aria-pressed={count === n}
+              className="chip chip-raised"
+            >
+              {n === ready ? `All ${n}` : n}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-5 rounded-2xl bg-[#86A34A]/10 px-4 py-3 text-center">
+        <p className="text-xs text-neutral-400">To spend on something real</p>
+        <p className={`text-2xl font-bold tabular-nums ${MONEY}`}>
+          ≈ {formatChf(count * SALAD_VALUE_CHF)}
+        </p>
+      </div>
+
+      <label className="mt-5 block">
+        <span className="section-label">What are you getting?</span>
+        <textarea
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="e.g. new running shoes, a weekend away…"
+          rows={2}
+          className="field mt-1.5 resize-none leading-relaxed"
+        />
+      </label>
     </Sheet>
   );
 }
@@ -545,7 +658,7 @@ function ConfettiBurst() {
         return (
           <span
             key={i}
-            className="absolute left-1/2 top-1/2 h-2 w-2 animate-confetti rounded-[2px]"
+            className="absolute bottom-10 left-12 h-2 w-2 animate-confetti rounded-[2px]"
             style={
               {
                 backgroundColor: colors[i % colors.length],

@@ -1,3 +1,4 @@
+import { addDays, fromDateKey } from "@/lib/dates";
 import type { Entry, EntryStatus, EntryType } from "@/lib/types";
 
 /** Effective lifecycle phase used for grouping & display. */
@@ -23,7 +24,15 @@ export function phaseOf(entry: Entry, now: Date): Phase {
     return end && end.getTime() <= now.getTime() ? "event-past" : "event-upcoming";
   }
   if (entry.status !== "active") return entry.status as Phase;
-  if (!entry.start_at) return "unplanned";
+  if (!entry.start_at) {
+    // A task planned for a calendar week: upcoming until that week is over.
+    if (entry.type === "task" && entry.plan_week) {
+      return addDays(fromDateKey(entry.plan_week), 7).getTime() > now.getTime()
+        ? "upcoming"
+        : "open";
+    }
+    return "unplanned";
+  }
   if (entry.end_at && new Date(entry.end_at).getTime() > now.getTime()) {
     return "upcoming";
   }

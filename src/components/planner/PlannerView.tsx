@@ -249,8 +249,11 @@ export default function PlannerView({
       else if (phase === "unplanned") toPlan.push(e);
       else archive.push(e);
     }
+    // A task planned for a week sorts with that week's Monday.
+    const when = (e: Entry) =>
+      e.start_at ?? (e.plan_week ? fromDateKey(e.plan_week).toISOString() : "");
     const byStart = (a: Entry, b: Entry) =>
-      (a.start_at ?? "") < (b.start_at ?? "") ? -1 : 1;
+      when(a) < when(b) ? -1 : 1;
     review.sort(byStart);
     upcoming.sort(byStart);
     toPlan.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
@@ -270,7 +273,11 @@ export default function PlannerView({
     const withinHorizon: Entry[] = [];
     const later: Entry[] = [];
     for (const e of upcoming) {
-      const start = e.start_at ? new Date(e.start_at).getTime() : 0;
+      const start = e.start_at
+        ? new Date(e.start_at).getTime()
+        : e.plan_week
+          ? fromDateKey(e.plan_week).getTime()
+          : 0;
       (start <= cutoff ? withinHorizon : later).push(e);
     }
 
@@ -314,12 +321,15 @@ export default function PlannerView({
       end_at: entry.end_at,
       all_day: entry.all_day,
       status: entry.status,
+      plan_week: entry.plan_week ?? null,
     };
+    // A date replaces a week the task may have been planned for.
     patchLocal(entry.id, {
       start_at: start.toISOString(),
       end_at: end.toISOString(),
       all_day: allDay,
       status: "active",
+      plan_week: null,
     });
     setPlanEntry(null);
     postponeEntry(entry.id, start.toISOString(), end.toISOString(), allDay)
@@ -337,12 +347,15 @@ export default function PlannerView({
       end_at: entry.end_at,
       all_day: entry.all_day,
       status: entry.status,
+      plan_week: entry.plan_week ?? null,
     };
+    // No date and no week: back under "To plan".
     const patch = {
       start_at: null,
       end_at: null,
       all_day: false,
       status: "active" as const,
+      plan_week: null,
     };
     patchLocal(entry.id, patch);
     setPlanEntry(null);
@@ -1091,8 +1104,11 @@ function EntryRow({
   actions: React.ReactNode;
 }) {
   const deadline = entry.type === "todo" ? todoDeadline(entry) : null;
+  // To-dos, and tasks planned for a week rather than a date, show their KW.
   const planWeek =
-    entry.type === "todo" && entry.plan_week ? fromDateKey(entry.plan_week) : null;
+    entry.plan_week && (entry.type === "todo" || !entry.start_at)
+      ? fromDateKey(entry.plan_week)
+      : null;
   return (
     <li className="card flex items-center py-1 pl-1 pr-1.5">
       {leading}
