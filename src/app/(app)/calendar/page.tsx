@@ -2,6 +2,7 @@ import WeekCalendar from "@/components/calendar/WeekCalendar";
 import ClientOnly from "@/components/ClientOnly";
 import SetupBanner from "@/components/SetupBanner";
 import { CalendarSkeleton } from "@/components/Skeleton";
+import { FOCUS_TIMING_COLUMNS, type FocusTiming } from "@/lib/focus";
 import { getSupabase } from "@/lib/supabase";
 import type { Category, Entry, JournalEntry, WeekReview } from "@/lib/types";
 
@@ -13,18 +14,26 @@ export default async function CalendarPage() {
   let categories: Category[] = [];
   let journalEntries: JournalEntry[] = [];
   let reviews: WeekReview[] = [];
+  let focusSessions: FocusTiming[] = [];
 
   if (sb) {
-    const [e, c, j, w] = await Promise.all([
+    const [e, c, j, w, f] = await Promise.all([
       sb.from("entries").select("*"),
       sb.from("categories").select("*").order("name"),
       sb.from("journal_entries").select("*"),
       sb.from("week_reviews").select("*"),
+      // Only the hours — a missing table (before the migration) is no focus.
+      sb
+        .from("focus_sessions")
+        .select(FOCUS_TIMING_COLUMNS)
+        .order("started_at", { ascending: false })
+        .limit(5000),
     ]);
     entries = e.data ?? [];
     categories = c.data ?? [];
     journalEntries = j.data ?? [];
     reviews = w.data ?? [];
+    focusSessions = (f.data as FocusTiming[] | null) ?? [];
   }
 
   return (
@@ -36,6 +45,7 @@ export default async function CalendarPage() {
           categories={categories}
           journalEntries={journalEntries}
           initialReviews={reviews}
+          focusSessions={focusSessions}
         />
       </ClientOnly>
     </div>

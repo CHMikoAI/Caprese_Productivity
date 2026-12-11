@@ -4,11 +4,15 @@ import {
   FolderKanban,
   Heart,
   Lightbulb,
+  Timer,
   type LucideIcon,
 } from "lucide-react";
-import { PARTNER_ARCHIVED } from "@/lib/features";
+import { JOURNAL_ARCHIVED, PARTNER_ARCHIVED } from "@/lib/features";
 
 export type NavTab = { href: string; label: string; Icon: LucideIcon };
+
+/** The productivity timer's tab — the nav marks it while a session runs. */
+export const FOCUS_HREF = "/focus";
 
 /**
  * The primary tabs, in order. One list feeds the desktop top bar, the phone tab
@@ -18,7 +22,11 @@ export const NAV_TABS: NavTab[] = [
   { href: "/calendar", label: "Calendar", Icon: CalendarDays },
   { href: "/planner", label: "Planner", Icon: FolderKanban },
   { href: "/thoughts", label: "Thoughts", Icon: Lightbulb },
-  { href: "/journal", label: "Journal", Icon: BookText },
+  // Focus took the Journal's place in the row.
+  { href: FOCUS_HREF, label: "Focus", Icon: Timer },
+  ...(JOURNAL_ARCHIVED
+    ? []
+    : [{ href: "/journal", label: "Journal", Icon: BookText }]),
   ...(PARTNER_ARCHIVED
     ? []
     : [{ href: "/partner", label: "Partner", Icon: Heart }]),

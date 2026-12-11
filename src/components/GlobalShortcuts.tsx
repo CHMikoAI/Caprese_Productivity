@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Keyboard } from "lucide-react";
 import Sheet from "@/components/Sheet";
-import { PARTNER_ARCHIVED } from "@/lib/features";
+import { JOURNAL_ARCHIVED, PARTNER_ARCHIVED } from "@/lib/features";
 import { NAV_ROUTES } from "@/lib/nav";
 import { useShortcuts, type ShortcutMap } from "@/lib/useShortcuts";
 
@@ -42,11 +42,15 @@ const SECTIONS: { title: string; items: [string, string][] }[] = [
     ],
   },
   {
-    title: "Thoughts, Journal & Pantry",
+    title: JOURNAL_ARCHIVED ? "Thoughts, Focus & Pantry" : "Thoughts, Focus, Journal & Pantry",
     items: [
       ["N", "New thought (Thoughts)"],
       ["V", "Voice note (Thoughts)"],
-      ["N", "Write today's line (Journal)"],
+      ["S", "Start / pause the timer (Focus)"],
+      ["N", "Add a session (Focus)"],
+      ...(JOURNAL_ARCHIVED
+        ? []
+        : ([["N", "Write today's line (Journal)"]] as [string, string][])),
       ...(PARTNER_ARCHIVED
         ? []
         : ([["N", "Add a weekly goal (Partner)"]] as [string, string][])),

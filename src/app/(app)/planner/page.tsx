@@ -2,7 +2,7 @@ import ClientOnly from "@/components/ClientOnly";
 import SetupBanner from "@/components/SetupBanner";
 import PlannerView from "@/components/planner/PlannerView";
 import { ListSkeleton } from "@/components/Skeleton";
-import { PARTNER_ARCHIVED } from "@/lib/features";
+import { JOURNAL_ARCHIVED, PARTNER_ARCHIVED } from "@/lib/features";
 import { getSupabase } from "@/lib/supabase";
 import type { Category, Entry } from "@/lib/types";
 
@@ -13,9 +13,10 @@ export default async function PlannerPage() {
   let entries: Entry[] = [];
   let categories: Category[] = [];
   let partnerGoals = 0;
+  let journalEntries = 0;
 
   if (sb) {
-    const [e, c, p] = await Promise.all([
+    const [e, c, p, j] = await Promise.all([
       // All types — the planner can show upcoming events too (toggle).
       sb.from("entries").select("*").order("created_at", { ascending: false }),
       sb.from("categories").select("*").order("name"),
@@ -24,10 +25,15 @@ export default async function PlannerPage() {
       PARTNER_ARCHIVED
         ? sb.from("partner_goals").select("*", { count: "exact", head: true })
         : null,
+      // The same for the archived Journal.
+      JOURNAL_ARCHIVED
+        ? sb.from("journal_entries").select("*", { count: "exact", head: true })
+        : null,
     ]);
     entries = e.data ?? [];
     categories = c.data ?? [];
     partnerGoals = p?.count ?? 0;
+    journalEntries = j?.count ?? 0;
   }
 
   return (
@@ -38,6 +44,7 @@ export default async function PlannerPage() {
           initialEntries={entries}
           initialCategories={categories}
           archivedPartnerGoals={partnerGoals}
+          archivedJournalEntries={journalEntries}
         />
       </ClientOnly>
     </div>

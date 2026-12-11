@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Caprese",
-  description: "Personal weekly planning — calendar, tasks, journal.",
+  description: "Personal weekly planning — calendar, tasks, focus timer.",
   applicationName: "Caprese",
   manifest: "/manifest.webmanifest",
   icons: {

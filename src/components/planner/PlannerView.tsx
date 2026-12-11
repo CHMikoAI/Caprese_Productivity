@@ -121,11 +121,14 @@ export default function PlannerView({
   initialEntries,
   initialCategories,
   archivedPartnerGoals = 0,
+  archivedJournalEntries = 0,
 }: {
   initialEntries: Entry[];
   initialCategories: Category[];
   /** Goals on the archived Partner track — the archive links to them. */
   archivedPartnerGoals?: number;
+  /** Entries of the archived Journal — linked from the archive as well. */
+  archivedJournalEntries?: number;
 }) {
   const router = useRouter();
   const { message: toast, show: showToast, dismiss: dismissToast } = useToast();
@@ -785,7 +788,8 @@ export default function PlannerView({
     </button>
   );
 
-  const hasArchive = groups.archive.length > 0 || archivedPartnerGoals > 0;
+  const hasArchive =
+    groups.archive.length > 0 || archivedPartnerGoals > 0 || archivedJournalEntries > 0;
 
   return (
     // Centred like the other tabs; only the xl two-column board goes full-width.
@@ -969,6 +973,25 @@ export default function PlannerView({
                       Archived · {archivedPartnerGoals} weekly{" "}
                       {archivedPartnerGoals === 1 ? "goal" : "goals"} and their
                       notes
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-neutral-600" />
+                </Link>
+              )}
+              {archivedJournalEntries > 0 && (
+                // Focus took the Journal's tab; what was written is kept here.
+                <Link
+                  href="/journal"
+                  className="card mt-2 flex items-center gap-3 px-4 py-3 transition-opacity active:opacity-60"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-neutral-800 text-neutral-400">
+                    <Archive className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm text-neutral-100">Journal</span>
+                    <span className="block text-xs text-neutral-500">
+                      Archived · {archivedJournalEntries}{" "}
+                      {archivedJournalEntries === 1 ? "entry" : "entries"}
                     </span>
                   </span>
                   <ChevronRight className="h-4 w-4 shrink-0 text-neutral-600" />
