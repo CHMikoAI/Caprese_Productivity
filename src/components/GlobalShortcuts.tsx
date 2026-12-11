@@ -37,7 +37,7 @@ const SECTIONS: { title: string; items: [string, string][] }[] = [
     title: "Planner",
     items: [
       ["N", "New entry"],
-      ["Q", "Quick add a to-do"],
+      ["Q", "Add a to-do for this week"],
       ["/", "Search"],
     ],
   },

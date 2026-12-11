@@ -23,8 +23,9 @@ const DAY_MS = 86_400_000;
 const labelClass = "flex flex-col gap-1.5 text-xs font-medium text-neutral-500";
 
 /**
- * Quick planning dialog: give a task/goal a (new) date and time, or park it
- * without a date under "To plan". An all-day entry stays all-day — it is moved
+ * Quick planning dialog: give a task/goal a (new) date and time, or take the
+ * date (or week) away so it waits under "No date". An all-day entry stays
+ * all-day — it is moved
  * to the chosen day, keeping its length in days — instead of turning into a
  * midnight-to-midnight block on the time grid.
  */
@@ -95,12 +96,12 @@ export default function PlanModal({
       onSubmit={submit}
       footer={
         <>
-          {entry.start_at && (
+          {(entry.start_at || entry.plan_week) && (
             <button
               type="button"
               onClick={onUnschedule}
               className="btn-ghost -ml-2 px-2.5"
-              title="Remove the date and park it under To plan"
+              title="Take the date away — it waits under No date"
             >
               <CalendarOff className="h-4 w-4" />
               No date

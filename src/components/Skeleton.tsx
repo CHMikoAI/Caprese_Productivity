@@ -26,11 +26,11 @@ export function PageSkeleton() {
 }
 
 /** Title with actions, a filter row, a list of rows — Planner, Thoughts. */
-export function ListSkeleton({ wide = false }: { wide?: boolean }) {
+export function ListSkeleton({ narrow = false }: { narrow?: boolean }) {
   return (
     <div
       className={`mx-auto w-full flex-1 animate-pulse px-4 pt-5 sm:px-6 sm:pt-6 ${
-        wide ? "max-w-4xl xl:max-w-none" : "max-w-4xl"
+        narrow ? "max-w-2xl" : "max-w-4xl"
       }`}
       aria-hidden
     >
