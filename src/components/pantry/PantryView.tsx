@@ -251,10 +251,7 @@ export default function PantryView({
         {ready > 1 ? "Redeem salads" : "Redeem salad"}
       </button>
       <p className="mt-3 text-xs leading-relaxed text-neutral-500">
-        One salad ≈ {formatChf(SALAD_VALUE_CHF)} to spend on something real — ten make{" "}
-        {formatChf(10 * SALAD_VALUE_CHF)}.
-        {redeemedCount > 0 &&
-          ` ${formatChf(redeemedCount * SALAD_VALUE_CHF)} redeemed so far.`}
+        One salad ≈ {formatChf(SALAD_VALUE_CHF)} to spend on something real.
       </p>
     </section>
   );
