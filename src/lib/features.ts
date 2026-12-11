@@ -6,3 +6,11 @@
  * exactly as it was.
  */
 export const PARTNER_ARCHIVED = true;
+
+/**
+ * The Journal is archived the same way: Focus took over its tab. Its entries
+ * stay in the database (and on the calendar days they belong to), `/journal`
+ * shows them read-only and the Planner's archive links there. Journal picks are
+ * off with it. Set this to `false` to bring the tab back as it was.
+ */
+export const JOURNAL_ARCHIVED = true;

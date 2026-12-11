@@ -26,7 +26,8 @@ export default async function PantryPage() {
       sb.from("card_draws").select("ingredient").is("salad_id", null),
       sb.from("salads").select("*").order("created_at", { ascending: false }),
     ]);
-    picks = typeof p.data === "number" ? p.data : 0;
+    // Below zero only after corrected focus time took back drawn picks.
+    picks = typeof p.data === "number" ? Math.max(0, p.data) : 0;
     inventory = countInventory(
       (draws.data ?? []).map((d) => d.ingredient as Ingredient),
     );

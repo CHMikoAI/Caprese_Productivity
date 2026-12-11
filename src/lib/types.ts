@@ -46,6 +46,24 @@ export type WeekReview = {
   closed_at: string;
 };
 
+/**
+ * One stretch of productive work, tracked with the Focus timer (or added by
+ * hand). While it runs `ended_at` is empty; while it is paused `paused_at`
+ * holds the moment it stopped. Its time is the span minus the pauses — once it
+ * is done that is stored as `duration_seconds`, which is what its week adds up.
+ */
+export type FocusSession = {
+  id: string;
+  week_start: string; // yyyy-mm-dd — the Monday of the week it counts for
+  started_at: string;
+  ended_at: string | null; // null = still running (or paused)
+  paused_at: string | null; // set while paused
+  paused_seconds: number; // pauses so far
+  duration_seconds: number | null; // productive time, once done
+  note: string | null; // what it was for
+  created_at: string;
+};
+
 export const ENTRY_TYPE_LABEL: Record<EntryType, string> = {
   task: "Task",
   event: "Event",

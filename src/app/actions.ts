@@ -1,7 +1,16 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { PARTNER_ARCHIVED } from "@/lib/features";
+import { JOURNAL_ARCHIVED, PARTNER_ARCHIVED } from "@/lib/features";
+import {
+  FOCUS_MAX_HOURS,
+  MAX_SESSION_SECONDS,
+  MIN_SESSION_SECONDS,
+  focusGrantHour,
+  focusGrantKey,
+  focusPicksForHour,
+  sessionSeconds,
+} from "@/lib/focus";
 import { getSupabase } from "@/lib/supabase";
 import { sanitizeHtml } from "@/lib/sanitize";
 import {
@@ -19,6 +28,7 @@ import type {
   Entry,
   EntryStatus,
   EntryType,
+  FocusSession,
   JournalEntry,
   PartnerGoal,
   PartnerOutcome,
@@ -54,7 +64,8 @@ type GrantRow = {
     | "todo_streak"
     | "partner_goal"
     | "partner_week"
-    | "week_review";
+    | "week_review"
+    | "focus";
   source_key: string;
   picks: number;
 };
@@ -67,20 +78,26 @@ type GrantRow = {
  * a ledger failure is logged, never surfaced as an action error.
  */
 async function grantPicks(rows: GrantRow[]): Promise<number> {
-  if (rows.length === 0) return 0;
+  const paid = await payGrants(rows);
+  return paid.reduce((sum, row) => sum + row.picks, 0);
+}
+
+/** `grantPicks`, returning the rows that were paid now (not the duplicates). */
+async function payGrants(rows: GrantRow[]): Promise<GrantRow[]> {
+  if (rows.length === 0) return [];
   try {
     const { data, error } = await db()
       .from("reward_grants")
       .upsert(rows, { onConflict: "source,source_key", ignoreDuplicates: true })
       .select();
     if (error) throw new Error(error.message);
-    const awarded = (data ?? []).reduce((sum, row) => sum + row.picks, 0);
+    const paid: GrantRow[] = data ?? [];
     // The picks badge lives in the app layout — refresh everything under it.
-    if (awarded > 0) revalidatePath("/", "layout");
-    return awarded;
+    if (paid.some((row) => row.picks > 0)) revalidatePath("/", "layout");
+    return paid;
   } catch (err) {
     console.error("Could not grant picks:", err);
-    return 0;
+    return [];
   }
 }
 
@@ -349,6 +366,14 @@ export async function reopenWeek(weekStart: string): Promise<void> {
 
 // ---------- journal ----------
 
+/**
+ * The Journal is archived (lib/features.ts): its entries are read-only, so the
+ * mutations — callable endpoints all the same — refuse too.
+ */
+function assertJournalActive() {
+  if (JOURNAL_ARCHIVED) throw new Error("The Journal is archived.");
+}
+
 export async function saveJournalEntry(
   entryDate: string,
   pillar: Pillar,
@@ -358,6 +383,7 @@ export async function saveJournalEntry(
   picksAwarded: number;
   streakBonus: number;
 }> {
+  assertJournalActive();
   const sb = db();
   const { data, error } = await sb
     .from("journal_entries")
@@ -394,6 +420,7 @@ export async function saveJournalEntry(
 }
 
 export async function deleteJournalEntry(id: string): Promise<void> {
+  assertJournalActive();
   const { error } = await db().from("journal_entries").delete().eq("id", id);
   if (error) throw new Error(error.message);
   revalidatePath("/journal");
@@ -765,6 +792,418 @@ export async function restoreThought(thought: Thought): Promise<void> {
     );
   if (error) throw new Error(error.message);
   revalidatePath("/thoughts");
+}
+
+// ---------- focus (the weekly productivity timer) ----------
+
+const DAY_MS = 86_400_000;
+const FOCUS_NOTE_MAX = 200;
+/** How far the page's clock may be off the server's and still be trusted. */
+const CLOCK_SLACK_MS = 2 * 60_000;
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+/** What a focus change did to the picks — and where its week now stands. */
+export type FocusOutcome = {
+  picksAwarded: number;
+  picksRevoked: number;
+  /** The hours of the week that were paid just now (5 → the weekly goal). */
+  paidHours: number[];
+  /** Full hours of focus the week holds now (for picks; at most 15). */
+  hours: number;
+};
+
+const NO_OUTCOME: FocusOutcome = { picksAwarded: 0, picksRevoked: 0, paidHours: [], hours: 0 };
+
+/** One line of plain text: what the session was for. */
+function focusNote(note: string | null | undefined): string | null {
+  const clean = note?.replace(/\s+/g, " ").trim() ?? "";
+  return clean ? clean.slice(0, FOCUS_NOTE_MAX) : null;
+}
+
+/**
+ * The moment a button was pressed, as the page saw it — so the clock on screen
+ * and the stored session agree to the second, however long the request took.
+ * A time far off the server's clock (or none) falls back to the server's.
+ */
+function pressedAt(at: number | undefined): number {
+  const now = Date.now();
+  return typeof at === "number" && Number.isFinite(at) && Math.abs(at - now) <= CLOCK_SLACK_MS
+    ? at
+    : now;
+}
+
+/**
+ * A session counts for the week its start falls in. The page decides that in
+ * local time; here it is checked with a day of slack either side, since the
+ * server does not know the time zone.
+ */
+function assertInWeek(week: string, ms: number) {
+  const monday = Date.parse(`${week}T00:00:00Z`);
+  if (ms < monday - DAY_MS || ms >= monday + 8 * DAY_MS) {
+    throw new Error("The session does not fall in that week.");
+  }
+}
+
+/**
+ * Bring a week's focus picks in line with its hours: pay every full hour that
+ * is not paid yet (1 pick an hour, the milestone hours 5, 10 and 15 their own
+ * amount) and take back the hours the week no longer has. Unlike every other
+ * award these can be withdrawn — tracked time can be corrected, and a timer
+ * left running overnight must not keep what it paid. Each hour is its own
+ * ledger key, so paying is idempotent. A bonus on top of the change itself:
+ * failures are logged, never thrown.
+ */
+async function settleFocusWeek(week: string): Promise<FocusOutcome> {
+  try {
+    const sb = db();
+    const { data: rows, error } = await sb
+      .from("focus_sessions")
+      .select("started_at, ended_at, paused_at, paused_seconds, duration_seconds")
+      .eq("week_start", week);
+    if (error) throw new Error(error.message);
+    const now = Date.now();
+    const total = (rows ?? []).reduce((sum, row) => sum + sessionSeconds(row, now), 0);
+    const hours = Math.min(FOCUS_MAX_HOURS, Math.floor(total / 3600));
+
+    const keys = Array.from({ length: FOCUS_MAX_HOURS }, (_, i) =>
+      focusGrantKey(week, i + 1),
+    );
+    const { data: paid, error: paidError } = await sb
+      .from("reward_grants")
+      .select("id, source_key, picks")
+      .eq("source", "focus")
+      .in("source_key", keys);
+    if (paidError) throw new Error(paidError.message);
+
+    let picksRevoked = 0;
+    const stale = (paid ?? []).filter((g) => focusGrantHour(g.source_key) > hours);
+    if (stale.length > 0) {
+      const { error: revokeError } = await sb
+        .from("reward_grants")
+        .delete()
+        .in(
+          "id",
+          stale.map((g) => g.id),
+        );
+      if (revokeError) throw new Error(revokeError.message);
+      picksRevoked = stale.reduce((sum, g) => sum + g.picks, 0);
+      revalidatePath("/", "layout");
+    }
+
+    const paidKeys = new Set((paid ?? []).map((g) => g.source_key));
+    const due: GrantRow[] = [];
+    for (let hour = 1; hour <= hours; hour += 1) {
+      const key = focusGrantKey(week, hour);
+      if (!paidKeys.has(key)) {
+        due.push({ source: "focus", source_key: key, picks: focusPicksForHour(hour) });
+      }
+    }
+    const paidNow = await payGrants(due);
+    return {
+      picksAwarded: paidNow.reduce((sum, g) => sum + g.picks, 0),
+      picksRevoked,
+      paidHours: paidNow.map((g) => focusGrantHour(g.source_key)).sort((a, b) => a - b),
+      hours,
+    };
+  } catch (err) {
+    console.error("Could not settle focus picks:", err);
+    return { ...NO_OUTCOME };
+  }
+}
+
+/** The session that is running (or paused) under this id. */
+async function openFocusSession(id: string): Promise<FocusSession> {
+  const { data, error } = await db()
+    .from("focus_sessions")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data || data.ended_at) throw new Error("This session is no longer running.");
+  return data;
+}
+
+/** Start the timer. Only one session can run at a time (a unique index). */
+export async function startFocusSession(
+  weekStart: string,
+  note: string | null,
+  at?: number,
+): Promise<FocusSession> {
+  const week = mondayKey(weekStart);
+  const startedAt = pressedAt(at);
+  assertInWeek(week, startedAt);
+  const { data, error } = await db()
+    .from("focus_sessions")
+    .insert({ week_start: week, started_at: iso(startedAt), note: focusNote(note) })
+    .select()
+    .single();
+  if (error) {
+    if (error.code === "23505") throw new Error("A session is already running.");
+    throw new Error(error.message);
+  }
+  // The tab bar marks a running timer.
+  revalidatePath("/", "layout");
+  return data;
+}
+
+export async function pauseFocusSession(
+  id: string,
+  at?: number,
+): Promise<FocusSession> {
+  const row = await openFocusSession(id);
+  if (row.paused_at) return row;
+  const pausedAt = Math.max(pressedAt(at), Date.parse(row.started_at));
+  const { data, error } = await db()
+    .from("focus_sessions")
+    .update({ paused_at: iso(pausedAt) })
+    .eq("id", id)
+    .is("ended_at", null)
+    .is("paused_at", null)
+    .select()
+    .single();
+  if (error) throw new Error(error.message);
+  // Hours that went by while the page was closed are paid now.
+  await settleFocusWeek(data.week_start);
+  revalidatePath("/", "layout");
+  return data;
+}
+
+export async function resumeFocusSession(
+  id: string,
+  at?: number,
+): Promise<FocusSession> {
+  const row = await openFocusSession(id);
+  if (!row.paused_at) return row;
+  const pausedFor = Math.max(
+    0,
+    Math.round((pressedAt(at) - Date.parse(row.paused_at)) / 1000),
+  );
+  const { data, error } = await db()
+    .from("focus_sessions")
+    .update({ paused_at: null, paused_seconds: row.paused_seconds + pausedFor })
+    .eq("id", id)
+    // Only the pause this was computed from — a second resume changes nothing.
+    .eq("paused_at", row.paused_at)
+    .select()
+    .single();
+  if (error) throw new Error(error.message);
+  revalidatePath("/", "layout");
+  return data;
+}
+
+/**
+ * Stop the timer and log the session. Under a minute it is dropped instead (a
+ * tap by mistake); past the 12-hour cap it ends where its counted time runs
+ * out. Its week is settled: every full hour pays its picks now.
+ */
+export async function finishFocusSession(
+  id: string,
+  at?: number,
+): Promise<FocusOutcome & { session: FocusSession | null }> {
+  const sb = db();
+  const { data: row, error } = await sb
+    .from("focus_sessions")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!row) throw new Error("This session no longer exists.");
+  if (row.ended_at) {
+    // Finished from another device in the meantime.
+    return { session: row, ...NO_OUTCOME };
+  }
+
+  const started = Date.parse(row.started_at);
+  const stoppedAt = row.paused_at
+    ? Date.parse(row.paused_at)
+    : Math.max(pressedAt(at), started);
+  const seconds = Math.round((stoppedAt - started) / 1000 - row.paused_seconds);
+
+  if (seconds < MIN_SESSION_SECONDS) {
+    const { error: dropError } = await sb
+      .from("focus_sessions")
+      .delete()
+      .eq("id", id)
+      .is("ended_at", null);
+    if (dropError) throw new Error(dropError.message);
+    const outcome = await settleFocusWeek(row.week_start);
+    revalidatePath("/", "layout");
+    return { session: null, ...outcome };
+  }
+
+  const duration = Math.min(MAX_SESSION_SECONDS, seconds);
+  const endedAt =
+    duration < seconds ? started + (row.paused_seconds + duration) * 1000 : stoppedAt;
+  const { data, error: finishError } = await sb
+    .from("focus_sessions")
+    .update({ ended_at: iso(endedAt), paused_at: null, duration_seconds: duration })
+    .eq("id", id)
+    .is("ended_at", null)
+    .select()
+    .single();
+  if (finishError) throw new Error(finishError.message);
+  const outcome = await settleFocusWeek(row.week_start);
+  revalidatePath("/", "layout");
+  return { session: data, ...outcome };
+}
+
+/** What the running session is for — editable while it runs. */
+export async function setFocusNote(id: string, note: string | null): Promise<void> {
+  const { error } = await db()
+    .from("focus_sessions")
+    .update({ note: focusNote(note) })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+  revalidatePath("/focus");
+}
+
+export type FocusSessionInput = {
+  /** Set to change a logged session; left out to add one by hand. */
+  id?: string;
+  /** The Monday of the week the start falls in (local time). */
+  weekStart: string;
+  startedAt: string;
+  /** Productive time, in seconds. */
+  seconds: number;
+  note: string | null;
+};
+
+/**
+ * Add a session by hand (the timer was not running) or correct a logged one:
+ * its start and its productive time. A session keeps the pauses it had, so its
+ * end is the start plus both. It may not end in the future or overlap another
+ * session — time is never counted twice. Both weeks involved are settled.
+ */
+export async function saveFocusSession(
+  input: FocusSessionInput,
+): Promise<FocusOutcome & { session: FocusSession }> {
+  const sb = db();
+  const week = mondayKey(input.weekStart);
+  const start = Date.parse(input.startedAt);
+  if (!Number.isFinite(start)) throw new Error("Invalid start.");
+  assertInWeek(week, start);
+  const seconds = Math.round(input.seconds);
+  if (!(seconds >= MIN_SESSION_SECONDS && seconds <= MAX_SESSION_SECONDS)) {
+    throw new Error("A session runs from one minute to 12 hours.");
+  }
+
+  let previous: FocusSession | null = null;
+  if (input.id) {
+    const { data, error } = await sb
+      .from("focus_sessions")
+      .select("*")
+      .eq("id", input.id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data) throw new Error("This session no longer exists.");
+    if (!data.ended_at) throw new Error("Finish the session before changing it.");
+    previous = data;
+  }
+
+  const paused = previous?.paused_seconds ?? 0;
+  const end = start + (seconds + paused) * 1000;
+  if (end > Date.now() + CLOCK_SLACK_MS) {
+    throw new Error("A session cannot end in the future.");
+  }
+
+  // Sessions are at most 12 hours plus their pauses: two days back is plenty.
+  const { data: near, error: nearError } = await sb
+    .from("focus_sessions")
+    .select("id, started_at, ended_at")
+    .lt("started_at", iso(end))
+    .gte("started_at", iso(start - 2 * DAY_MS));
+  if (nearError) throw new Error(nearError.message);
+  const now = Date.now();
+  const clash = (near ?? []).some(
+    (s) => s.id !== input.id && (s.ended_at ? Date.parse(s.ended_at) : now) > start,
+  );
+  if (clash) throw new Error("That time overlaps another session.");
+
+  const values = {
+    week_start: week,
+    started_at: iso(start),
+    ended_at: iso(end),
+    paused_at: null,
+    paused_seconds: paused,
+    duration_seconds: seconds,
+    note: focusNote(input.note),
+  };
+  const { data, error } = await (input.id
+    ? sb.from("focus_sessions").update(values).eq("id", input.id)
+    : sb.from("focus_sessions").insert(values)
+  )
+    .select()
+    .single();
+  if (error) throw new Error(error.message);
+
+  const outcome = await settleFocusWeek(week);
+  if (previous && previous.week_start !== week) {
+    // Moved to another week: the week it left may owe picks back.
+    const left = await settleFocusWeek(previous.week_start);
+    outcome.picksAwarded += left.picksAwarded;
+    outcome.picksRevoked += left.picksRevoked;
+  }
+  revalidatePath("/", "layout");
+  return { session: data, ...outcome };
+}
+
+/** Delete a session — logged or running. Hours it paid are taken back. */
+export async function deleteFocusSession(id: string): Promise<FocusOutcome> {
+  const { data, error } = await db()
+    .from("focus_sessions")
+    .delete()
+    .eq("id", id)
+    .select("week_start");
+  if (error) throw new Error(error.message);
+  const week: string | undefined = data?.[0]?.week_start;
+  const outcome = week ? await settleFocusWeek(week) : { ...NO_OUTCOME };
+  revalidatePath("/", "layout");
+  return outcome;
+}
+
+/** Put a just-deleted session back exactly as it was — the Undo on a delete. */
+export async function restoreFocusSession(
+  session: FocusSession,
+): Promise<FocusOutcome> {
+  const week = mondayKey(session.week_start);
+  const done = session.ended_at != null;
+  if (
+    done !== (session.duration_seconds != null) ||
+    (done && (session.duration_seconds ?? 0) > MAX_SESSION_SECONDS) ||
+    !(session.paused_seconds >= 0)
+  ) {
+    throw new Error("Invalid session.");
+  }
+  const { error } = await db()
+    .from("focus_sessions")
+    .upsert(
+      {
+        id: session.id,
+        week_start: week,
+        started_at: session.started_at,
+        ended_at: session.ended_at,
+        paused_at: done ? null : session.paused_at,
+        paused_seconds: Math.round(session.paused_seconds),
+        duration_seconds: session.duration_seconds,
+        note: focusNote(session.note),
+        created_at: session.created_at,
+      },
+      { onConflict: "id" },
+    );
+  if (error) throw new Error(error.message);
+  const outcome = await settleFocusWeek(week);
+  revalidatePath("/", "layout");
+  return outcome;
+}
+
+/**
+ * Pay the hours a running session has completed since the last settlement —
+ * the timer page calls this as an hour fills up, so a pick lands the moment it
+ * is earned rather than when the session ends.
+ */
+export async function syncFocusPicks(weekStart: string): Promise<FocusOutcome> {
+  return settleFocusWeek(mondayKey(weekStart));
 }
 
 // ---------- pantry ----------

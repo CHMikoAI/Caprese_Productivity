@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { FocusDot, focusTabLabel, type RunningFocus } from "@/components/FocusTabMark";
 import PantryArt from "@/components/pantry/PantryArt";
-import { NAV_TABS, PANTRY_ROUTE, isActiveRoute } from "@/lib/nav";
+import { FOCUS_HREF, NAV_TABS, PANTRY_ROUTE, isActiveRoute } from "@/lib/nav";
 import { scrollAppToTop } from "@/lib/scroll";
 
 /** Fired when the tab that is already open is tapped again. */
@@ -23,15 +24,19 @@ export const TAB_RESELECT_EVENT = "caprese:tab-reselect";
  *
  * Pantry closes the row with the salad tracker as its icon — the salads ready
  * to redeem, as before — and the picks waiting to be drawn as a red badge.
+ * Focus wears a dot while its timer runs.
  */
 export default function BottomNav({
   pantryPicks = 0,
   saladsReady = 0,
   saladArt = "/pantry/salad.svg",
+  focus = null,
 }: {
   pantryPicks?: number;
   saladsReady?: number;
   saladArt?: string;
+  /** The Focus session that is running, if one is. */
+  focus?: RunningFocus | null;
 }) {
   const pathname = usePathname();
   const hrefs = [...NAV_TABS.map((tab) => tab.href), PANTRY_ROUTE.href];
@@ -89,19 +94,24 @@ export default function BottomNav({
 
           {NAV_TABS.map(({ href, label, Icon }) => {
             const active = isActiveRoute(pathname, href);
+            const timer = href === FOCUS_HREF ? focus : null;
             return (
               <Link
                 key={href}
                 href={href}
                 onClick={(e) => onTabClick(e, href, active)}
                 aria-current={active ? "page" : undefined}
+                aria-label={timer ? focusTabLabel(timer) : undefined}
                 className={tabClass(active)}
               >
-                <Icon
-                  className="h-6 w-6"
-                  strokeWidth={active ? 2.2 : 1.8}
-                  aria-hidden
-                />
+                <span className="relative">
+                  <Icon
+                    className="h-6 w-6"
+                    strokeWidth={active ? 2.2 : 1.8}
+                    aria-hidden
+                  />
+                  {timer && <FocusDot focus={timer} className="absolute -right-1 -top-0.5" />}
+                </span>
                 <span className="max-w-full truncate px-0.5">{label}</span>
               </Link>
             );

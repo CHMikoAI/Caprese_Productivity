@@ -142,8 +142,45 @@ create table if not exists partner_weeks (
   updated_at timestamptz not null default now()
 );
 
+-- Focus: the weekly productivity timer. One row per stretch of productive
+-- work. A running session has no ended_at; a paused one also has paused_at (the
+-- moment it stopped). Its time is the span minus its pauses — once it is done
+-- that is stored as duration_seconds, which is what its week adds up (and what
+-- a correction changes). week_start is the Monday of the week it counts for, in
+-- local time (sent by the app). Every full hour of a week pays picks ('focus'
+-- in reward_grants, keyed by week and hour): 1 an hour, the 5th 5, the 10th 7,
+-- the 15th 10 — nothing past 15. Unlike other awards they are taken back when
+-- a correction or a delete leaves the week with fewer hours.
+create table if not exists focus_sessions (
+  id uuid primary key default gen_random_uuid(),
+  week_start date not null,
+  started_at timestamptz not null,
+  ended_at timestamptz,                -- null = running or paused
+  paused_at timestamptz,               -- set while paused
+  paused_seconds int not null default 0,
+  duration_seconds int,                -- productive time, once done
+  note text,                           -- what it was for
+  created_at timestamptz not null default now(),
+  constraint focus_sessions_week_monday check (extract(isodow from week_start) = 1),
+  constraint focus_sessions_paused_nonnegative check (paused_seconds >= 0),
+  constraint focus_sessions_duration_range
+    check (duration_seconds is null or duration_seconds between 0 and 86400),
+  constraint focus_sessions_done_has_duration
+    check ((ended_at is null) = (duration_seconds is null)),
+  constraint focus_sessions_ends_after_start
+    check (ended_at is null or ended_at >= started_at),
+  constraint focus_sessions_done_not_paused
+    check (ended_at is null or paused_at is null)
+);
+
+-- One timer: at most one session is running (or paused) at any time.
+create unique index if not exists focus_sessions_one_open
+  on focus_sessions ((true)) where ended_at is null;
+create index if not exists focus_sessions_week_idx
+  on focus_sessions (week_start, started_at);
+
 -- ---------------------------------------------------------------------------
--- Pantry gamification: picks are earned via journal/tasks/goals, spent on
+-- Pantry gamification: picks are earned via focus/tasks/goals, spent on
 -- card draws; drawn ingredients are crafted into caprese salads.
 
 create table if not exists salads (
@@ -159,7 +196,7 @@ create table if not exists reward_grants (
   id uuid primary key default gen_random_uuid(),
   source text not null check (source in ('journal', 'task', 'goal', 'journal_streak',
                                         'todo_streak', 'partner_goal', 'partner_week',
-                                        'week_review')),
+                                        'week_review', 'focus')),
   source_key text not null,
   picks int not null check (picks > 0),
   created_at timestamptz not null default now(),
@@ -171,7 +208,7 @@ create table if not exists reward_grants (
 alter table reward_grants drop constraint if exists reward_grants_source_check;
 alter table reward_grants add constraint reward_grants_source_check
   check (source in ('journal', 'task', 'goal', 'journal_streak', 'todo_streak',
-                    'partner_goal', 'partner_week', 'week_review'));
+                    'partner_goal', 'partner_week', 'week_review', 'focus'));
 
 -- One row per drawn card; salad_id is set when the ingredient is spent.
 create table if not exists card_draws (
@@ -283,6 +320,7 @@ alter table thoughts enable row level security;
 alter table partner_goals enable row level security;
 alter table partner_weeks enable row level security;
 alter table week_reviews enable row level security;
+alter table focus_sessions enable row level security;
 alter table salads enable row level security;
 alter table reward_grants enable row level security;
 alter table card_draws enable row level security;

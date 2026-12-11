@@ -13,6 +13,7 @@ import {
   ListChecks,
   Minus,
   Plus,
+  Timer,
   Trophy,
 } from "lucide-react";
 import { craftSalad, drawCards, redeemSalads } from "@/app/actions";
@@ -23,6 +24,8 @@ import Sheet from "@/components/Sheet";
 import Toast, { useToast } from "@/components/Toast";
 import { useShortcuts } from "@/lib/useShortcuts";
 import { formatDMY } from "@/lib/dates";
+import { JOURNAL_ARCHIVED } from "@/lib/features";
+import { FOCUS_MILESTONES, FOCUS_WEEK_PICKS } from "@/lib/focus";
 import {
   craftableCount,
   formatChf,
@@ -48,12 +51,34 @@ type Redemption = { at: string; note: string | null; count: number };
 /** The olive green used for "you have it" — and for money to spend. */
 const MONEY = "text-[#A9C46F]";
 
-const EARN = [
-  { icon: BookOpenText, label: "Journal entry", picks: PICKS_FOR.journal },
+type EarnRow = { icon: typeof Timer; label: string; picks: number };
+
+/** Focus pays by the hour — its milestone hours pay more instead of one. */
+const EARN_FOCUS: EarnRow[] = [
+  { icon: Timer, label: "Every hour of focus", picks: 1 },
+  ...FOCUS_MILESTONES.map((m) => ({
+    icon: Timer,
+    label: `Hour ${m.hours} of a week`,
+    picks: m.picks,
+  })),
+];
+
+const EARN: EarnRow[] = [
+  ...(JOURNAL_ARCHIVED
+    ? []
+    : [{ icon: BookOpenText, label: "Journal entry", picks: PICKS_FOR.journal }]),
   { icon: CheckCircle2, label: "Task done", picks: PICKS_FOR.task },
   { icon: Trophy, label: "Goal achieved", picks: PICKS_FOR.goal },
   { icon: ListChecks, label: `${TODO_BATCH} to-dos done`, picks: PICKS_FOR.todoBatch },
-  { icon: Flame, label: `${STREAK_MILESTONE}-day journal streak`, picks: PICKS_FOR.journalStreak },
+  ...(JOURNAL_ARCHIVED
+    ? []
+    : [
+        {
+          icon: Flame,
+          label: `${STREAK_MILESTONE}-day journal streak`,
+          picks: PICKS_FOR.journalStreak,
+        },
+      ]),
   { icon: Gift, label: "Good week closed", picks: PICKS_FOR.weekReview },
 ];
 
@@ -273,7 +298,7 @@ export default function PantryView({
               <p className="mt-0.5 text-sm leading-snug text-neutral-400">
                 {picks > 0
                   ? "Every pick draws one ingredient."
-                  : "Journal, finish tasks and goals to earn picks."}
+                  : "Focus, finish tasks and goals to earn picks."}
               </p>
             </div>
             <button
@@ -553,16 +578,29 @@ function EarnSheet({ onClose }: { onClose: () => void }) {
       <p className="text-sm text-neutral-400">
         Every pick draws one ingredient card.
       </p>
-      <ul className="card list-group mt-3 overflow-hidden bg-neutral-800/60">
-        {EARN.map(({ icon: Icon, label, picks: n }) => (
-          <li key={label} className="flex items-center gap-3 px-4 py-3 text-sm">
-            <Icon className="h-4 w-4 shrink-0 text-neutral-400" />
-            <span className="min-w-0 flex-1 text-neutral-100">{label}</span>
-            <span className="shrink-0 font-semibold tabular-nums text-neutral-50">+{n}</span>
-          </li>
-        ))}
-      </ul>
+      <h3 className="section-label mt-4 px-1">Focus</h3>
+      <EarnList rows={EARN_FOCUS} />
+      <p className="mt-1.5 px-1 text-xs leading-relaxed text-neutral-500">
+        Hours 5, 10 and 15 pay their bonus instead of the one pick — up to{" "}
+        {FOCUS_WEEK_PICKS} picks a week.
+      </p>
+      <h3 className="section-label mt-4 px-1">Planning</h3>
+      <EarnList rows={EARN} />
     </Sheet>
+  );
+}
+
+function EarnList({ rows }: { rows: EarnRow[] }) {
+  return (
+    <ul className="card list-group mt-1.5 overflow-hidden bg-neutral-800/60">
+      {rows.map(({ icon: Icon, label, picks: n }) => (
+        <li key={label} className="flex items-center gap-3 px-4 py-3 text-sm">
+          <Icon className="h-4 w-4 shrink-0 text-neutral-400" />
+          <span className="min-w-0 flex-1 text-neutral-100">{label}</span>
+          <span className="shrink-0 font-semibold tabular-nums text-neutral-50">+{n}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

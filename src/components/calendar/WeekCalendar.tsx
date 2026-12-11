@@ -47,6 +47,7 @@ import JournalDayMarker from "./JournalDayMarker";
 import MonthView from "./MonthView";
 import { DayAgenda, PhoneMonthGrid } from "./PhoneMonth";
 import WeekPlan from "./WeekPlan";
+import { type FocusTiming, weekFocusSeconds } from "@/lib/focus";
 import EntryBlock, { type PositionedEntry } from "./EntryBlock";
 import { createInitial, editInitial } from "./entryModalInitial";
 import { useSwipePager } from "./useSwipePager";
@@ -209,12 +210,15 @@ export default function WeekCalendar({
   categories,
   journalEntries,
   initialReviews,
+  focusSessions,
 }: {
   initialEntries: Entry[];
   categories: Category[];
   journalEntries: JournalEntry[];
   /** The weeks that have been closed (see the week plan). */
   initialReviews: WeekReview[];
+  /** Focus sessions — the week plan shows each week's hours. */
+  focusSessions: FocusTiming[];
 }) {
   const router = useRouter();
   const { message: toast, show: showToast, dismiss: dismissToast } = useToast();
@@ -1014,6 +1018,9 @@ export default function WeekCalendar({
   const planWeekStart = startOfWeek(view === "month" ? anchor : visibleDays[0]);
   const planKey = toDateKey(planWeekStart);
   const planReview = reviews.find((r) => r.week_start === planKey);
+  const planFocusSeconds = weekFocusSeconds(focusSessions, planKey, now.getTime());
+  const planFocusOpen =
+    focusSessions.find((s) => !s.ended_at && s.week_start === planKey) ?? null;
 
   function patchEntry(id: string, patch: Partial<Entry>) {
     setEntries((list) => list.map((e) => (e.id === id ? { ...e, ...patch } : e)));
@@ -1141,6 +1148,8 @@ export default function WeekCalendar({
       categoryById={categoryById}
       review={planReview}
       reviewBusy={reviewBusy}
+      focusSeconds={planFocusSeconds}
+      focusOpen={planFocusOpen}
       onPrevWeek={() => setAnchor((a) => addDays(a, -7))}
       onNextWeek={() => setAnchor((a) => addDays(a, 7))}
       onClosePanel={variant === "panel" ? () => setPlanOpen(false) : undefined}

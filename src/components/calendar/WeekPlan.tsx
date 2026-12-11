@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   Check,
   ChevronLeft,
@@ -12,6 +13,8 @@ import {
   Trophy,
   X,
 } from "lucide-react";
+import { FocusDot, type RunningFocus } from "@/components/FocusTabMark";
+import FocusRing from "@/components/focus/FocusRing";
 import Section from "@/components/Section";
 import {
   addDays,
@@ -28,6 +31,8 @@ import {
 } from "@/lib/dates";
 import { ENTRY_TYPE_ICON } from "@/lib/entryIcons";
 import { STATUS_LABEL } from "@/lib/entryStatus";
+import { FOCUS_GOAL_HOURS, formatFocus, formatHoursShort } from "@/lib/focus";
+import { FOCUS_HREF } from "@/lib/nav";
 import { PICKS_FOR } from "@/lib/rewards";
 import type { Category, Entry, WeekReview } from "@/lib/types";
 import { REVIEW_OPENS_AFTER_DAYS, reviewWindow } from "@/lib/weekReview";
@@ -100,6 +105,8 @@ export default function WeekPlan({
   categoryById,
   review,
   reviewBusy,
+  focusSeconds,
+  focusOpen,
   onPrevWeek,
   onNextWeek,
   onClosePanel,
@@ -118,6 +125,10 @@ export default function WeekPlan({
   categoryById: Map<string, Category>;
   review: WeekReview | undefined;
   reviewBusy: boolean;
+  /** The week's focus so far, a running session included. */
+  focusSeconds: number;
+  /** The week's session while it is running or paused. */
+  focusOpen: RunningFocus | null;
   onPrevWeek: () => void;
   onNextWeek: () => void;
   onClosePanel?: () => void;
@@ -265,6 +276,7 @@ export default function WeekPlan({
     data.taskTotal > 0
       ? `${data.taskDone} of ${data.taskTotal} ${data.taskTotal === 1 ? "task" : "tasks"} done`
       : null,
+    focusSeconds >= 60 ? `${formatFocus(focusSeconds)} of focus` : "no focus time",
     eventsNote,
   ]
     .filter(Boolean)
@@ -356,10 +368,15 @@ export default function WeekPlan({
               </p>
               {variant === "page" && <span className="-my-2 -mr-2">{weekNav}</span>}
             </div>
-            {/* Two rings: what the week is measured by, side by side. */}
-            <div className="mt-3 grid grid-cols-2 gap-3">
+            {/* Three rings: what the week is measured by, side by side. */}
+            <div className="mt-3 grid grid-cols-3 gap-1">
               <Progress label="To-dos" noun="to-dos" done={data.todoDone} total={data.todoTotal} />
               <Progress label="Tasks" noun="tasks" done={data.taskDone} total={data.taskTotal} />
+              <FocusMeasure
+                seconds={focusSeconds}
+                open={focusOpen}
+                current={isCurrent}
+              />
             </div>
           </div>
 
@@ -744,7 +761,21 @@ export default function WeekPlan({
   );
 }
 
-/** One of the week's two measures: its ring, its name, what is still open. */
+/** A measure's ring over its name and what is left — the layout all three share. */
+const MEASURE = "flex min-w-0 flex-col items-center rounded-xl px-1 pb-1.5 pt-1 text-center";
+
+function MeasureText({ label, note }: { label: React.ReactNode; note: string }) {
+  return (
+    <>
+      <p className="mt-1.5 flex max-w-full items-center gap-1.5 text-sm font-semibold text-neutral-100">
+        {label}
+      </p>
+      <p className="max-w-full truncate text-xs text-neutral-500">{note}</p>
+    </>
+  );
+}
+
+/** One of the week's measures: done out of planned, as a ring. */
 function Progress({
   label,
   noun,
@@ -758,15 +789,70 @@ function Progress({
 }) {
   const open = total - done;
   return (
-    <div className="flex min-w-0 items-center gap-3">
+    <div className={MEASURE}>
       <ProgressRing done={done} total={total} noun={noun} />
-      <div className="min-w-0">
-        <p className="truncate text-sm font-semibold text-neutral-100">{label}</p>
-        <p className="truncate text-xs text-neutral-500">
-          {total === 0 ? "None" : open === 0 ? "All done" : `${open} open`}
-        </p>
-      </div>
+      <MeasureText
+        label={<span className="truncate">{label}</span>}
+        note={total === 0 ? "None" : open === 0 ? "All done" : `${open} open`}
+      />
     </div>
+  );
+}
+
+/**
+ * The week's focus: its hours in a ring that fills up to the weekly goal (and
+ * keeps going, in laps, as on the Focus page) — whether the week was a
+ * productive one, at a glance. Opens the timer.
+ */
+function FocusMeasure({
+  seconds,
+  open,
+  current,
+}: {
+  seconds: number;
+  open: RunningFocus | null;
+  /** This is the week that is running — the goal is still within reach. */
+  current: boolean;
+}) {
+  const goal = FOCUS_GOAL_HOURS * 3600;
+  const reached = seconds >= goal;
+  const note = reached
+    ? "Goal reached"
+    : current
+      ? `${formatFocus(Math.ceil((goal - seconds) / 60) * 60)} to go`
+      : `Goal ${FOCUS_GOAL_HOURS} h`;
+  const state = open ? (open.paused_at ? ", paused" : ", running") : "";
+  return (
+    <Link
+      href={FOCUS_HREF}
+      className={`${MEASURE} transition-colors hover:bg-neutral-800/60 active:bg-neutral-800`}
+      aria-label={`Focus${state}: ${formatFocus(seconds)} this week, ${note.toLowerCase()}. Open the timer.`}
+    >
+      <FocusRing
+        seconds={seconds}
+        size={60}
+        stroke={6}
+        track="neutral"
+        label={`${formatFocus(seconds)} of focus`}
+      >
+        <span
+          className={`text-sm font-semibold tabular-nums ${
+            seconds >= 60 ? "text-neutral-50" : "text-neutral-600"
+          }`}
+        >
+          {formatHoursShort(seconds)}h
+        </span>
+      </FocusRing>
+      <MeasureText
+        label={
+          <>
+            <span className="truncate">Focus</span>
+            {open && <FocusDot focus={open} className="ring-0" />}
+          </>
+        }
+        note={note}
+      />
+    </Link>
   );
 }
 
