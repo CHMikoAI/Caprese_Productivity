@@ -46,7 +46,7 @@ export default function FlipCard({
       onClick={onFlip}
       disabled={flipped}
       aria-label={flipped ? meta.label : "Flip the card"}
-      className="group h-44 w-32 shrink-0 animate-card-deal [perspective:900px] focus:outline-none"
+      className="group aspect-[8/11] w-full max-w-32 animate-card-deal [perspective:900px] focus:outline-none"
       style={{ animationDelay: `${dealDelay}ms` }}
     >
       <div
@@ -87,8 +87,8 @@ export default function FlipCard({
             )}
             {meta.label}
           </p>
-          <p className="pb-0.5 text-center text-[10px] text-neutral-500">
-            {rarity.label} · {meta.rate} %
+          <p className="truncate whitespace-nowrap pb-0.5 text-center text-[10px] text-neutral-500">
+            {rarity.label} · {meta.rate}%
           </p>
         </div>
       </div>

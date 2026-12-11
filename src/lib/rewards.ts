@@ -76,6 +76,24 @@ export function countInventory(ingredients: Ingredient[]): Inventory {
   return inv;
 }
 
+/**
+ * What one salad is worth in real life — roughly: redeeming it means about
+ * CHF 50 to spend on something real. Ten salads, a CHF 500 treat.
+ */
+export const SALAD_VALUE_CHF = 50;
+
+/** "CHF 50", "CHF 1’500" (Swiss thousands separator). */
+export function formatChf(amount: number): string {
+  return `CHF ${Math.round(amount).toLocaleString("de-CH")}`;
+}
+
+/** How many salads the pantry holds the ingredients for. */
+export function craftableCount(inventory: Inventory): number {
+  return Math.min(
+    ...INGREDIENTS.map((ing) => Math.floor(inventory[ing] / SALAD_RECIPE[ing])),
+  );
+}
+
 export function canCraft(inventory: Inventory): boolean {
   return INGREDIENTS.every((ing) => inventory[ing] >= SALAD_RECIPE[ing]);
 }

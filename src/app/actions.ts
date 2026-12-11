@@ -139,9 +139,9 @@ function mondayKey(value: string): string {
   return value;
 }
 
-/** Only a to-do carries a week; anything else has its own date. */
+/** To-dos — and tasks given a week rather than a date — carry a week. */
 function planWeekOf(type: EntryType, week: string | null | undefined) {
-  return type === "todo" && week ? mondayKey(week) : null;
+  return (type === "todo" || type === "task") && week ? mondayKey(week) : null;
 }
 
 export async function createEntry(input: EntryInput): Promise<Entry> {
@@ -281,7 +281,14 @@ export async function postponeEntry(
 ) {
   const { error } = await db()
     .from("entries")
-    .update({ start_at: startAt, end_at: endAt, all_day: allDay, status: "active" })
+    // A date replaces a week the task may have been planned for.
+    .update({
+      start_at: startAt,
+      end_at: endAt,
+      all_day: allDay,
+      status: "active",
+      plan_week: null,
+    })
     .eq("id", id);
   if (error) throw new Error(error.message);
   refreshPlanning();
@@ -792,20 +799,40 @@ export async function craftSalad(): Promise<Salad> {
   return data;
 }
 
-/** Cash in a salad for a private treat; the note records what it was. */
-export async function redeemSalad(
-  id: string,
+/**
+ * Cash in salads for a real-life treat — one or several at once (each is worth
+ * about SALAD_VALUE_CHF). The oldest ready salads go first. All of them get the
+ * same redemption time and note, which is what groups them in the history.
+ */
+export async function redeemSalads(
+  count: number,
   note: string | null,
-): Promise<void> {
-  const { error } = await db()
+): Promise<{ redeemed: number; redeemedAt: string }> {
+  if (!Number.isInteger(count) || count < 1 || count > 1000) {
+    throw new Error("Invalid number of salads.");
+  }
+  const sb = db();
+  const { data: ready, error } = await sb
     .from("salads")
-    .update({
-      redeemed_at: new Date().toISOString(),
-      reward_note: note?.trim() || null,
-    })
-    .eq("id", id)
-    .is("redeemed_at", null);
+    .select("id")
+    .is("redeemed_at", null)
+    .order("created_at", { ascending: true })
+    .limit(count);
   if (error) throw new Error(error.message);
+  if (!ready || ready.length < count) throw new Error("Not enough salads ready.");
+
+  const redeemedAt = new Date().toISOString();
+  const { data, error: updateError } = await sb
+    .from("salads")
+    .update({ redeemed_at: redeemedAt, reward_note: note?.trim().slice(0, 500) || null })
+    .in(
+      "id",
+      ready.map((s) => s.id),
+    )
+    .is("redeemed_at", null)
+    .select("id");
+  if (updateError) throw new Error(updateError.message);
   // The salad tracker lives in the app layout, so refresh everything under it.
   revalidatePath("/", "layout");
+  return { redeemed: data?.length ?? 0, redeemedAt };
 }

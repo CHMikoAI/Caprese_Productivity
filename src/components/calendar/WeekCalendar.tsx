@@ -1742,9 +1742,10 @@ export default function WeekCalendar({
         )}
 
         {/* Beside the grid on a wide screen, over its right edge on a narrow
-            one. Never on a phone — the plan is a view there. */}
+            one; it grows with the screen (30 % of its width, 384–608 px).
+            Never on a phone — the plan is a view there. */}
         {planOpen && !isMobile && view !== "plan" && (
-          <aside className="absolute inset-y-0 right-0 z-30 hidden w-[23rem] max-w-full flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl desk:flex lg:static lg:shadow-none">
+          <aside className="absolute inset-y-0 right-0 z-30 hidden w-[clamp(24rem,30vw,38rem)] max-w-full shrink-0 flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl desk:flex lg:static lg:shadow-none">
             {weekPlan("panel")}
           </aside>
         )}
