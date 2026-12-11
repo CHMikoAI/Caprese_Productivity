@@ -665,7 +665,7 @@ export default function EntryModal({
                     <p className="text-xs leading-relaxed text-neutral-500">
                       {planWeek
                         ? "Any day that week — it shows on the week’s plan, not at a time in the calendar."
-                        : "Without a week it waits under “To plan”."}
+                        : "Without a week it waits in the Planner under “No date”."}
                     </p>
                   </>
                 ) : (
@@ -817,7 +817,7 @@ export default function EntryModal({
                       </div>
                     ) : (
                       <p className="text-xs leading-relaxed text-neutral-500">
-                        Without a date it waits under “To plan”.
+                        Without a date it waits in the Planner under “No date”.
                       </p>
                     )}
                   </>

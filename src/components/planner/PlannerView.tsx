@@ -8,17 +8,18 @@ import {
   Ban,
   CalendarClock,
   Check,
-  ChevronDown,
   ChevronRight,
-  Eye,
-  EyeOff,
+  ChevronsRight,
+  Ellipsis,
   FolderCog,
+  ListFilter,
   Plus,
   RotateCcw,
   Search,
   Trash2,
   Trophy,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import {
   createEntry,
@@ -37,18 +38,24 @@ import {
 } from "@/components/calendar/entryModalInitial";
 import PageHeader from "@/components/PageHeader";
 import PlanModal from "@/components/planner/PlanModal";
-import ProjectChips from "@/components/ProjectChips";
 import ProjectsModal from "@/components/tasks/ProjectsModal";
 import RewardToast, { useRewardToast } from "@/components/RewardToast";
 import Section from "@/components/Section";
+import Sheet from "@/components/Sheet";
+import Switch from "@/components/Switch";
 import Toast, { useToast } from "@/components/Toast";
 import {
-  formatDMY,
+  addDays,
   formatTime,
   fromDateKey,
   isoWeek,
+  isSameDay,
   nextHalfHour,
-  weekKey,
+  startOfDay,
+  startOfWeek,
+  toDateKey,
+  WEEKDAYS_SHORT,
+  weekRangeLabel,
 } from "@/lib/dates";
 import { ENTRY_TYPE_ICON } from "@/lib/entryIcons";
 import { isResolved, phaseOf, STATUS_LABEL } from "@/lib/entryStatus";
@@ -62,28 +69,22 @@ type TypeFilter = "all" | "task" | "todo" | "goal";
 const TYPE_FILTERS: { key: TypeFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "task", label: "Tasks" },
-  { key: "todo", label: "To do" },
+  { key: "todo", label: "To-dos" },
   { key: "goal", label: "Goals" },
 ];
 
-// How far ahead "Upcoming" looks. A week keeps the list short and actionable;
-// widen it when you want the bigger picture. Rolling windows (not calendar
-// weeks/months) so the horizon never collapses to "almost nothing" on a Sunday.
-type Horizon = "week" | "month" | "year";
+/**
+ * The planner is one list that runs by time: what is late, this week, next
+ * week, later, what has no date yet — and, folded away, what is finished.
+ */
+type SectionKey = "overdue" | "week" | "next" | "later" | "nodate" | "archive";
 
-const HORIZONS: { key: Horizon; label: string; noun: string }[] = [
-  { key: "week", label: "Week", noun: "week" },
-  { key: "month", label: "Month", noun: "month" },
-  { key: "year", label: "Year", noun: "year" },
-];
-
-const NEXT_HORIZON: Record<Horizon, Horizon | null> = {
-  week: "month",
-  month: "year",
-  year: null,
-};
-
-const listClass = "flex flex-col gap-2";
+const SECTIONS_STORAGE_KEY = "caprese_planner_sections_v1";
+/** Folded until opened; after that every section stays the way it was left. */
+const DEFAULT_COLLAPSED: SectionKey[] = ["archive"];
+/** The archive lists this many before it offers the rest. */
+const ARCHIVE_PREVIEW = 20;
+const DAY_MS = 86_400_000;
 
 /** What the toast says once an entry has been resolved (or brought back). */
 const STATUS_TOAST: Record<EntryStatus, string> = {
@@ -94,27 +95,222 @@ const STATUS_TOAST: Record<EntryStatus, string> = {
   missed: "Marked not achieved",
 };
 
-function horizonEnd(from: Date, horizon: Horizon): Date {
-  const d = new Date(from);
-  if (horizon === "week") d.setDate(d.getDate() + 7);
-  else if (horizon === "month") d.setMonth(d.getMonth() + 1);
-  else d.setFullYear(d.getFullYear() + 1);
-  return d;
+/** One line of the list: the entry, where it sorts, and when it is due. */
+type Item = {
+  entry: Entry;
+  /** Sort position in ms: its time when dated, its creation otherwise. */
+  at: number;
+  /** Has a day (or, in Later, a week) — sorts ahead of the anytime items. */
+  timed: boolean;
+  /** "Today 21:00", "Thu", "KW 52" — nothing for anytime-this-week. */
+  label?: string;
+};
+
+type Groups = Record<Exclude<SectionKey, "archive">, Item[]> & {
+  archive: Entry[];
+};
+
+/** "KW 52" for a week key (its Monday, yyyy-mm-dd). */
+function kwLabel(key: string): string {
+  return `KW ${isoWeek(fromDateKey(key))}`;
 }
 
-/** A todo's deadline date, recovered from its next-midnight end_at. */
-function todoDeadline(entry: Entry): Date | null {
-  return entry.end_at ? new Date(new Date(entry.end_at).getTime() - 1) : null;
+/**
+ * A day as short as it can be without getting ambiguous: "Today", "Tomorrow",
+ * a weekday up to the end of next week, then "Tue 22.12." (with the year once
+ * it is another one). Past days always carry their date.
+ */
+function dayLabel(d: Date, today: Date, laterStart: Date): string {
+  const diff = Math.round((startOfDay(d).getTime() - today.getTime()) / DAY_MS);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Tomorrow";
+  if (diff === -1) return "Yesterday";
+  const weekday = WEEKDAYS_SHORT[(d.getDay() + 6) % 7];
+  if (diff > 0 && d.getTime() < laterStart.getTime()) return weekday;
+  if (d.getFullYear() !== today.getFullYear()) {
+    return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
+  }
+  return `${weekday} ${d.getDate()}.${d.getMonth() + 1}.`;
 }
 
-/** " – 16.07.2026" for multi-day all-day entries, "" for single-day ones. */
-function allDayRangeSuffix(entry: Entry): string {
-  if (!entry.start_at || !entry.end_at) return "";
-  const start = new Date(entry.start_at);
-  const endInclusive = new Date(new Date(entry.end_at).getTime() - 1);
-  const spansDays =
-    endInclusive.getTime() - start.getTime() > 24 * 60 * 60 * 1000;
-  return spansDays ? ` – ${formatDMY(endInclusive)}` : "";
+/** When a dated entry is due — or how long it still runs once it has begun. */
+function whenLabel(entry: Entry, now: Date, day: (d: Date) => string): string {
+  const start = new Date(entry.start_at!);
+  const end = entry.end_at ? new Date(entry.end_at) : start;
+  if (entry.all_day) {
+    if (start.getTime() > now.getTime()) return day(start);
+    const lastDay = new Date(end.getTime() - 1);
+    return isSameDay(lastDay, now) ? "Today" : `Until ${day(lastDay)}`;
+  }
+  if (start.getTime() > now.getTime()) return `${day(start)} ${formatTime(start)}`;
+  return isSameDay(end, now) ? `Until ${formatTime(end)}` : `Until ${day(end)}`;
+}
+
+/**
+ * Sort what is shown into the sections. Dated entries go to the week their
+ * moment falls in (one that has begun counts as now); entries planned for a
+ * week sit in that week without a day; whatever has neither waits under No
+ * date. Late is late, whatever the kind: a task whose time has passed, a week
+ * that is over, a to-do past its (old-style) deadline.
+ */
+function groupEntries(
+  entries: Entry[],
+  now: Date,
+  show: (entry: Entry) => boolean,
+  withEvents: boolean,
+): Groups {
+  const nowMs = now.getTime();
+  const today = startOfDay(now);
+  const weekStart = startOfWeek(now);
+  const nextStart = addDays(weekStart, 7);
+  const laterStart = addDays(weekStart, 14);
+  const thisKey = toDateKey(weekStart);
+  const nextKey = toDateKey(nextStart);
+  const day = (d: Date) => dayLabel(d, today, laterStart);
+  const g: Groups = {
+    overdue: [],
+    week: [],
+    next: [],
+    later: [],
+    nodate: [],
+    archive: [],
+  };
+  const created = (entry: Entry) => new Date(entry.created_at).getTime();
+
+  const dated = (entry: Entry, at: number, label: string) => {
+    const bucket =
+      at < nextStart.getTime() ? g.week : at < laterStart.getTime() ? g.next : g.later;
+    bucket.push({ entry, at, timed: true, label });
+  };
+  const weekly = (entry: Entry, key: string) => {
+    if (key === thisKey) g.week.push({ entry, at: created(entry), timed: false });
+    else if (key === nextKey) g.next.push({ entry, at: created(entry), timed: false });
+    else {
+      g.later.push({
+        entry,
+        at: fromDateKey(key).getTime(),
+        timed: true,
+        label: kwLabel(key),
+      });
+    }
+  };
+
+  for (const entry of entries) {
+    if (!show(entry)) continue;
+
+    if (entry.type === "event") {
+      if (!withEvents || !entry.start_at) continue;
+      if (phaseOf(entry, now) !== "event-upcoming") continue;
+      const start = new Date(entry.start_at).getTime();
+      dated(entry, Math.max(start, nowMs), whenLabel(entry, now, day));
+      continue;
+    }
+
+    if (isResolved(entry.status)) {
+      g.archive.push(entry);
+      continue;
+    }
+
+    if (entry.type === "todo") {
+      const deadline = entry.end_at ? new Date(new Date(entry.end_at).getTime() - 1) : null;
+      const weekOver = entry.plan_week != null && entry.plan_week < thisKey;
+      if (weekOver) {
+        g.overdue.push({
+          entry,
+          at: fromDateKey(entry.plan_week!).getTime(),
+          timed: true,
+          label: kwLabel(entry.plan_week!),
+        });
+      } else if (deadline && deadline.getTime() < nowMs) {
+        g.overdue.push({ entry, at: deadline.getTime(), timed: true, label: day(deadline) });
+      } else if (entry.plan_week) {
+        weekly(entry, entry.plan_week);
+      } else if (deadline) {
+        dated(entry, deadline.getTime(), `Due ${day(deadline)}`);
+      } else {
+        g.nodate.push({ entry, at: created(entry), timed: false });
+      }
+      continue;
+    }
+
+    // Tasks and goals.
+    const phase = phaseOf(entry, now);
+    if (phase === "open") {
+      if (entry.start_at) {
+        const start = new Date(entry.start_at);
+        // A multi-day entry is late from its last day, not its first.
+        const due =
+          entry.all_day && entry.end_at
+            ? new Date(new Date(entry.end_at).getTime() - 1)
+            : start;
+        g.overdue.push({
+          entry,
+          at: start.getTime(),
+          timed: true,
+          label:
+            isSameDay(due, now) && !entry.all_day
+              ? `Today ${formatTime(start)}`
+              : day(due),
+        });
+      } else if (entry.plan_week) {
+        g.overdue.push({
+          entry,
+          at: fromDateKey(entry.plan_week).getTime(),
+          timed: true,
+          label: kwLabel(entry.plan_week),
+        });
+      }
+    } else if (phase === "unplanned") {
+      g.nodate.push({ entry, at: created(entry), timed: false });
+    } else if (entry.start_at) {
+      const start = new Date(entry.start_at).getTime();
+      dated(entry, Math.max(start, nowMs), whenLabel(entry, now, day));
+    } else if (entry.plan_week) {
+      weekly(entry, entry.plan_week);
+    }
+  }
+
+  // Dated first, in time order; then the anytime items in the order they
+  // were added, so a new one lands right above the row it was typed into.
+  const byTime = (a: Item, b: Item) =>
+    a.timed !== b.timed ? (a.timed ? -1 : 1) : a.at - b.at;
+  g.overdue.sort((a, b) => a.at - b.at);
+  g.week.sort(byTime);
+  g.next.sort(byTime);
+  g.later.sort(byTime);
+  g.nodate.sort((a, b) => a.at - b.at);
+  g.archive.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  return g;
+}
+
+/** An action on a row: an icon on desktop, a line in the ⋯ menu on a phone. */
+type RowAction = {
+  key: string;
+  icon: LucideIcon;
+  label: string;
+  /** The tooltip, when the label alone says too little. */
+  hint?: string;
+  run: () => void;
+  /** Only in the ⋯ menu — never an icon on the row (Delete). */
+  menuOnly?: boolean;
+  destructive?: boolean;
+};
+
+let tempSeq = 0;
+/** An id for an entry that is still on its way to the server. */
+function tempId(): string {
+  tempSeq += 1;
+  return `temp-${Date.now()}-${tempSeq}`;
+}
+
+function readCollapsed(): Set<SectionKey> {
+  try {
+    const stored = localStorage.getItem(SECTIONS_STORAGE_KEY);
+    if (stored) return new Set(JSON.parse(stored) as SectionKey[]);
+  } catch {
+    /* storage unavailable or unreadable — start from the default */
+  }
+  return new Set(DEFAULT_COLLAPSED);
 }
 
 export default function PlannerView({
@@ -138,31 +334,37 @@ export default function PlannerView({
   const [categories, setCategories] = useState(initialCategories);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [planEntry, setPlanEntry] = useState<Entry | null>(null);
+  const [menu, setMenu] = useState<{ entry: Entry; section: SectionKey } | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
-  const [showArchive, setShowArchive] = useState(false);
-  // Collapsed section keys ("review" | "upcoming" | "toPlan" | "todo").
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const toggleSection = (key: string) =>
+  const [archiveAll, setArchiveAll] = useState(false);
+  const [now, setNow] = useState(() => new Date());
+
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [showEvents, setShowEvents] = useState(false);
+  const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  // The page only renders in the browser (see ClientOnly on the page), so
+  // the stored state can be read straight away.
+  const [collapsed, setCollapsed] = useState<Set<SectionKey>>(readCollapsed);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SECTIONS_STORAGE_KEY, JSON.stringify([...collapsed]));
+    } catch {
+      /* not remembered, then */
+    }
+  }, [collapsed]);
+  const toggleSection = (key: SectionKey) =>
     setCollapsed((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  const [now, setNow] = useState(() => new Date());
 
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
-  const [horizon, setHorizon] = useState<Horizon>("week");
-  const [projectFilter, setProjectFilter] = useState<string>("all");
-  const [showEvents, setShowEvents] = useState(false);
-  const [search, setSearch] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-
-  const [newTitle, setNewTitle] = useState("");
-  const [newCategoryId, setNewCategoryId] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const quickAddRef = useRef<HTMLInputElement>(null);
+  const weekAddRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   function openSearch() {
@@ -175,15 +377,18 @@ export default function PlannerView({
   useShortcuts({
     n: () => setModal({ mode: "create" }),
     q: () => {
-      // Quick add lives in the To do section — make sure it's expanded, then
-      // focus its input on the next frame (it may have just mounted).
+      // A to-do for this week: make sure its row is there and open, then
+      // focus it on the next frame (it may have just mounted).
+      if (typeFilter === "task" || typeFilter === "goal") setTypeFilter("all");
+      setSearch("");
+      setSearchOpen(false);
       setCollapsed((prev) => {
-        if (!prev.has("todo")) return prev;
+        if (!prev.has("week")) return prev;
         const next = new Set(prev);
-        next.delete("todo");
+        next.delete("week");
         return next;
       });
-      requestAnimationFrame(() => quickAddRef.current?.focus());
+      requestAnimationFrame(() => weekAddRef.current?.focus());
     },
     "/": openSearch,
   });
@@ -209,83 +414,27 @@ export default function PlannerView({
     () => new Map(categories.map((c) => [c.id, c])),
     [categories],
   );
+  // A project filter outlives nothing: once the project is gone, so is it.
+  const activeProject =
+    projectFilter === "all" ? undefined : categoryById.get(projectFilter);
+  const query = search.trim().toLowerCase();
 
-  // ----- grouping -----
-  // review:   dated task/goal whose time has passed — decide done/plan/cancel
-  // upcoming: dated task/goal in the future (+ future events when toggled on)
-  // toPlan:   task/goal without a date — plan them here
-  // todos:    reminders (never on the calendar grid), planned weeks first
-  // archive:  resolved (done/cancelled/achieved/missed)
   const groups = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const matches = (e: Entry) =>
-      (!q || e.title.toLowerCase().includes(q)) &&
-      (projectFilter === "all" || e.category_id === projectFilter);
+    const show = (e: Entry) => {
+      if (query && !e.title.toLowerCase().includes(query)) return false;
+      if (activeProject && e.category_id !== activeProject.id) return false;
+      if (e.type === "event") return typeFilter === "all";
+      return typeFilter === "all" || e.type === typeFilter;
+    };
+    return groupEntries(entries, now, show, showEvents && typeFilter === "all");
+  }, [entries, now, query, activeProject, typeFilter, showEvents]);
 
-    const review: Entry[] = [];
-    const upcoming: Entry[] = [];
-    const toPlan: Entry[] = [];
-    const todos: Entry[] = [];
-    const archive: Entry[] = [];
-    for (const e of entries) {
-      if (!matches(e)) continue;
-      if (e.type === "todo") {
-        if (typeFilter !== "all" && typeFilter !== "todo") continue;
-        if (isResolved(e.status)) archive.push(e);
-        else todos.push(e);
-        continue;
-      }
-      if (e.type === "event") {
-        if (
-          showEvents &&
-          typeFilter === "all" &&
-          phaseOf(e, now) === "event-upcoming"
-        ) {
-          upcoming.push(e);
-        }
-        continue;
-      }
-      if (typeFilter !== "all" && e.type !== typeFilter) continue;
-      const phase = phaseOf(e, now);
-      if (phase === "open") review.push(e);
-      else if (phase === "upcoming") upcoming.push(e);
-      else if (phase === "unplanned") toPlan.push(e);
-      else archive.push(e);
-    }
-    // A task planned for a week sorts with that week's Monday.
-    const when = (e: Entry) =>
-      e.start_at ?? (e.plan_week ? fromDateKey(e.plan_week).toISOString() : "");
-    const byStart = (a: Entry, b: Entry) =>
-      when(a) < when(b) ? -1 : 1;
-    review.sort(byStart);
-    upcoming.sort(byStart);
-    toPlan.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-    // Todos: the ones planned for a week first (soonest week on top), the
-    // rest after them, newest first.
-    todos.sort((a, b) => {
-      const ka = a.plan_week ?? "￿";
-      const kb = b.plan_week ?? "￿";
-      if (ka !== kb) return ka < kb ? -1 : 1;
-      return a.created_at < b.created_at ? 1 : -1;
-    });
-    archive.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-
-    // Keep "Upcoming" to the chosen horizon; anything further out is counted
-    // separately so it can be revealed on demand instead of flooding the list.
-    const cutoff = horizonEnd(now, horizon).getTime();
-    const withinHorizon: Entry[] = [];
-    const later: Entry[] = [];
-    for (const e of upcoming) {
-      const start = e.start_at
-        ? new Date(e.start_at).getTime()
-        : e.plan_week
-          ? fromDateKey(e.plan_week).getTime()
-          : 0;
-      (start <= cutoff ? withinHorizon : later).push(e);
-    }
-
-    return { review, upcoming: withinHorizon, later, toPlan, todos, archive };
-  }, [entries, now, typeFilter, projectFilter, showEvents, search, horizon]);
+  const weekStart = startOfWeek(now);
+  const nextStart = addDays(weekStart, 7);
+  const thisKey = toDateKey(weekStart);
+  const nextKey = toDateKey(nextStart);
+  const thisKw = isoWeek(weekStart);
+  const nextKw = isoWeek(nextStart);
 
   // ----- mutations (optimistic; a failure puts back exactly what it changed) -----
 
@@ -343,7 +492,7 @@ export default function PlannerView({
       });
   }
 
-  /** Plan dialog result: no date — park the entry under "To plan". */
+  /** Plan dialog result: no date and no week — it waits under No date. */
   function unschedule(entry: Entry) {
     const before = {
       start_at: entry.start_at,
@@ -352,7 +501,6 @@ export default function PlannerView({
       status: entry.status,
       plan_week: entry.plan_week ?? null,
     };
-    // No date and no week: back under "To plan".
     const patch = {
       start_at: null,
       end_at: null,
@@ -368,6 +516,45 @@ export default function PlannerView({
         patchLocal(entry.id, before);
         showToast("Could not move the entry.");
       });
+  }
+
+  /**
+   * Put a to-do on a week's plan. A deadline it carried from before weeks
+   * existed goes once it has passed — the week takes over from it.
+   */
+  function moveTodo(entry: Entry, week: string) {
+    const lapsed =
+      entry.end_at != null && new Date(entry.end_at).getTime() <= now.getTime();
+    const before = {
+      plan_week: entry.plan_week ?? null,
+      ...(lapsed ? { end_at: entry.end_at } : {}),
+    };
+    const patch = { plan_week: week, ...(lapsed ? { end_at: null } : {}) };
+    patchLocal(entry.id, patch);
+    const moved = updateEntry(entry.id, patch)
+      .then(() => {
+        router.refresh();
+        return true;
+      })
+      .catch(() => {
+        patchLocal(entry.id, before);
+        showToast("Could not move the to-do.");
+        return false;
+      });
+    showToast(week === thisKey ? "Moved to this week" : `Moved to ${kwLabel(week)}`, {
+      label: "Undo",
+      run: () => {
+        patchLocal(entry.id, before);
+        // Wait for the move to land first, or the two would cross.
+        moved
+          .then((ok) => (ok ? updateEntry(entry.id, before) : undefined))
+          .then(() => router.refresh())
+          .catch(() => {
+            patchLocal(entry.id, patch);
+            showToast("Could not move the to-do back.");
+          });
+      },
+    });
   }
 
   /** Delete an entry. It is gone for good on the server, so offer the way back. */
@@ -399,30 +586,47 @@ export default function PlannerView({
     });
   }
 
-  // Quick add creates a To do (a short reminder with no deadline). Anything
-  // that needs a date/time is created via the full "New" dialog instead.
-  async function quickAdd(e: React.FormEvent) {
-    e.preventDefault();
-    const title = newTitle.trim();
-    if (!title || busy) return;
-    setBusy(true);
+  /**
+   * The add row at the end of a section: a to-do for that week (or for no
+   * week), in the project being looked at. It shows at once; a failure takes
+   * it back out and says so.
+   */
+  async function addTodo(title: string, week: string | null): Promise<boolean> {
+    const id = tempId();
+    const categoryId = activeProject?.id ?? null;
+    const optimistic: Entry = {
+      id,
+      type: "todo",
+      title,
+      category_id: categoryId,
+      start_at: null,
+      end_at: null,
+      all_day: true,
+      description: null,
+      status: "active",
+      plan_week: week,
+      created_at: new Date().toISOString(),
+    };
+    setEntries((list) => [optimistic, ...list]);
     try {
       const created = await createEntry({
         type: "todo",
         title,
-        categoryId: newCategoryId || null,
+        categoryId,
         startAt: null,
         endAt: null,
         allDay: true,
         description: null,
+        planWeek: week,
       });
-      setEntries((list) => [created, ...list]);
-      setNewTitle("");
+      setEntries((list) => list.map((e) => (e.id === id ? created : e)));
       router.refresh();
+      return true;
     } catch {
+      setEntries((list) => list.filter((e) => e.id !== id));
       showToast("Could not add the to-do.");
+      return false;
     }
-    setBusy(false);
   }
 
   function onModalSave(result: EntryFormResult) {
@@ -430,9 +634,9 @@ export default function PlannerView({
     const current = modal;
     setModal(null);
     if (current.mode === "create") {
-      const tempId = `temp-${Date.now()}`;
+      const id = tempId();
       const optimistic: Entry = {
-        id: tempId,
+        id,
         type: result.type,
         title: result.title,
         category_id: result.categoryId,
@@ -456,11 +660,11 @@ export default function PlannerView({
         planWeek: result.planWeek,
       })
         .then((created) => {
-          setEntries((list) => list.map((e) => (e.id === tempId ? created : e)));
+          setEntries((list) => list.map((e) => (e.id === id ? created : e)));
           router.refresh();
         })
         .catch(() => {
-          setEntries((list) => list.filter((e) => e.id !== tempId));
+          setEntries((list) => list.filter((e) => e.id !== id));
           showToast("Could not create the entry.");
         });
     } else {
@@ -496,286 +700,185 @@ export default function PlannerView({
 
   // ----- rows -----
 
-  /** A row for an entry that can still be resolved: the check, then Plan / Cancel. */
-  function activeRow(
-    entry: Entry,
-    opts: { overdue?: boolean; plan?: "icon" | "primary" | "none" } = {},
-  ) {
-    const isGoal = entry.type === "goal";
-    const plan = entry.type === "todo" ? "none" : (opts.plan ?? "icon");
+  /**
+   * What can be done to an entry where it stands. The first ones are icons
+   * on the row (on desktop, under the pointer); Delete lives in the ⋯ menu
+   * and the entry dialog only.
+   */
+  function actionsFor(entry: Entry, section: SectionKey): RowAction[] {
+    const del: RowAction = {
+      key: "delete",
+      icon: Trash2,
+      label: "Delete",
+      run: () => remove(entry),
+      destructive: true,
+    };
+    if (section === "archive") {
+      return [
+        { key: "reopen", icon: RotateCcw, label: "Reopen", run: () => resolve(entry, "active") },
+        del,
+      ];
+    }
+    if (entry.type === "event") return [del];
+
+    const list: RowAction[] = [];
+    if (entry.type === "todo") {
+      const toThisWeek: RowAction = {
+        key: "this-week",
+        icon: CalendarClock,
+        label: `Move to this week · KW ${thisKw}`,
+        run: () => moveTodo(entry, thisKey),
+      };
+      const toNextWeek: RowAction = {
+        key: "next-week",
+        icon: ChevronsRight,
+        label: `Move to next week · KW ${nextKw}`,
+        hint: `Not this week — move to KW ${nextKw}`,
+        run: () => moveTodo(entry, nextKey),
+      };
+      if (section === "week") list.push(toNextWeek);
+      else list.push(toThisWeek);
+      if (section === "later" || section === "nodate") {
+        list.push({ ...toNextWeek, menuOnly: true });
+      }
+    } else {
+      list.push({
+        key: "plan",
+        icon: CalendarClock,
+        label: "Plan",
+        hint: "Plan — give it a new date",
+        run: () => setPlanEntry(entry),
+      });
+    }
+    list.push(
+      entry.type === "goal"
+        ? { key: "cancel", icon: X, label: "Not achieved", run: () => resolve(entry, "missed") }
+        : {
+            key: "cancel",
+            icon: Ban,
+            label: "Cancel",
+            hint: "Cancel — drop it",
+            run: () => resolve(entry, "cancelled"),
+          },
+    );
+    list.push({ ...del, menuOnly: true });
+    return list;
+  }
+
+  function row(item: Item, section: SectionKey) {
+    const { entry } = item;
     // Entries still being created have no id on the server to act on yet.
     const pending = entry.id.startsWith("temp-");
+    const finished = section === "archive";
     return (
-      <EntryRow
+      <Row
         key={entry.id}
         entry={entry}
         project={entry.category_id ? categoryById.get(entry.category_id) : undefined}
-        overdue={opts.overdue}
+        label={item.label}
+        late={section === "overdue"}
+        struck={finished}
+        pending={pending}
+        // Late items need a decision: their actions are always out.
+        mode={section === "overdue" ? "always" : "hover"}
+        actions={actionsFor(entry, section)}
         onOpen={() => setModal({ mode: "edit", entry })}
+        onMenu={() => setMenu({ entry, section })}
         leading={
-          <CheckButton
-            entry={entry}
-            disabled={pending}
-            onClick={() => resolve(entry, isGoal ? "achieved" : "done")}
-          />
-        }
-        actions={
-          <>
-            {plan === "primary" && (
-              <button
-                onClick={() => setPlanEntry(entry)}
-                disabled={pending}
-                aria-label={`Plan: ${entry.title}`}
-                className="mr-1 flex items-center gap-1.5 rounded-full bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-bright transition-opacity active:opacity-60 disabled:opacity-40 sm:py-1.5"
-              >
-                <CalendarClock className="h-3.5 w-3.5" />
-                Plan
-              </button>
-            )}
-            {plan === "icon" && (
-              <button
-                onClick={() => setPlanEntry(entry)}
-                disabled={pending}
-                className="icon-btn disabled:opacity-40"
-                aria-label={`Plan: ${entry.title}`}
-                title="Plan — give it a new date"
-              >
-                <CalendarClock className="h-[18px] w-[18px]" />
-              </button>
-            )}
-            <button
-              onClick={() => resolve(entry, isGoal ? "missed" : "cancelled")}
-              disabled={pending}
-              className="icon-btn disabled:opacity-40"
-              aria-label={`${isGoal ? "Not achieved" : "Cancel"}: ${entry.title}`}
-              title={isGoal ? "Not achieved" : "Cancel — drop it"}
-            >
-              {isGoal ? (
-                <X className="h-[18px] w-[18px]" />
-              ) : (
-                <Ban className="h-[18px] w-[18px]" />
-              )}
-            </button>
-          </>
-        }
-      />
-    );
-  }
-
-  /** Events only show up for reference (the Events toggle): nothing to resolve. */
-  function eventRow(entry: Entry) {
-    return (
-      <EntryRow
-        key={entry.id}
-        entry={entry}
-        project={entry.category_id ? categoryById.get(entry.category_id) : undefined}
-        onOpen={() => setModal({ mode: "edit", entry })}
-        leading={<TypeGlyph entry={entry} />}
-        actions={
-          <button
-            onClick={() => remove(entry)}
-            className="icon-btn"
-            aria-label={`Delete: ${entry.title}`}
-            title="Delete"
-          >
-            <Trash2 className="h-[18px] w-[18px]" />
-          </button>
-        }
-      />
-    );
-  }
-
-  function archiveRow(entry: Entry) {
-    return (
-      <EntryRow
-        key={entry.id}
-        entry={entry}
-        project={entry.category_id ? categoryById.get(entry.category_id) : undefined}
-        struck
-        onOpen={() => setModal({ mode: "edit", entry })}
-        leading={<TypeGlyph entry={entry} />}
-        actions={
-          <>
-            <button
-              onClick={() => resolve(entry, "active")}
-              className="icon-btn"
-              aria-label={`Reopen: ${entry.title}`}
-              title="Reopen"
-            >
-              <RotateCcw className="h-[18px] w-[18px]" />
-            </button>
-            <button
-              onClick={() => remove(entry)}
-              className="icon-btn"
-              aria-label={`Delete: ${entry.title}`}
-              title="Delete"
-            >
-              <Trash2 className="h-[18px] w-[18px]" />
-            </button>
-          </>
-        }
-      />
-    );
-  }
-
-  // ----- sections (composed into the two-column board below) -----
-
-  const reviewSection = (
-    <Section
-      title="To review"
-      count={groups.review.length}
-      hint="Time's up — tick it off, plan it again, or cancel it."
-      collapsed={collapsed.has("review")}
-      onToggle={() => toggleSection("review")}
-    >
-      <ul className={listClass}>
-        {groups.review.length === 0 ? (
-          <EmptyHint text="Nothing to review — all caught up." />
-        ) : (
-          groups.review.map((entry) => activeRow(entry, { overdue: true }))
-        )}
-      </ul>
-    </Section>
-  );
-
-  const horizonNoun =
-    HORIZONS.find((h) => h.key === horizon)?.noun ?? "week";
-  const nextHorizon = NEXT_HORIZON[horizon];
-
-  // Week / Month / Year — how far ahead Upcoming looks. Sits in the section
-  // header because it only scopes this list, not the whole planner.
-  const horizonToggle = (
-    <div className="segmented shrink-0">
-      {HORIZONS.map((h) => (
-        <button
-          key={h.key}
-          onClick={() => setHorizon(h.key)}
-          aria-pressed={horizon === h.key}
-        >
-          {h.label}
-        </button>
-      ))}
-    </div>
-  );
-
-  const upcomingSection = (
-    <Section
-      title="Upcoming"
-      count={groups.upcoming.length}
-      collapsed={collapsed.has("upcoming")}
-      onToggle={() => toggleSection("upcoming")}
-      action={horizonToggle}
-    >
-      <ul className={listClass}>
-        {groups.upcoming.length === 0 ? (
-          <EmptyHint text={`Nothing in the next ${horizonNoun}.`} />
-        ) : (
-          groups.upcoming.map((entry) =>
-            entry.type === "event" ? eventRow(entry) : activeRow(entry),
-          )
-        )}
-        {groups.later.length > 0 &&
-          (nextHorizon ? (
-            <li>
-              <button
-                onClick={() => setHorizon(nextHorizon)}
-                className="w-full rounded-2xl bg-neutral-900 px-4 py-3 text-center text-xs font-medium text-accent-bright transition-opacity active:opacity-60"
-              >
-                +{groups.later.length} beyond this {horizonNoun} — show{" "}
-                {nextHorizon === "month" ? "the month" : "the year"}
-              </button>
-            </li>
+          finished || entry.type === "event" ? (
+            <TypeGlyph entry={entry} />
           ) : (
-            <li className="px-4 py-2 text-center text-xs text-neutral-600">
-              +{groups.later.length} more than a year out
-            </li>
-          ))}
-      </ul>
-    </Section>
-  );
-
-  const toPlanSection = (
-    <Section
-      title="To plan"
-      count={groups.toPlan.length}
-      hint="No date yet — plan them here."
-      collapsed={collapsed.has("toPlan")}
-      onToggle={() => toggleSection("toPlan")}
-    >
-      <ul className={listClass}>
-        {groups.toPlan.length === 0 ? (
-          <EmptyHint text="No unplanned items." />
-        ) : (
-          groups.toPlan.map((entry) => activeRow(entry, { plan: "primary" }))
-        )}
-      </ul>
-    </Section>
-  );
-
-  // Quick add lives with the To do list — it only creates to-dos. The project
-  // picker is a desktop extra; on a phone it is title and go.
-  const todoQuickAdd = (
-    <form onSubmit={quickAdd} className="flex gap-2">
-      <input
-        ref={quickAddRef}
-        value={newTitle}
-        onChange={(e) => setNewTitle(e.target.value)}
-        placeholder="Quick add a to-do…"
-        title="Quick add a to-do (Q)"
-        aria-label="Quick add a to-do"
-        enterKeyHint="done"
-        className="field min-w-0 flex-1"
+            <CheckButton
+              entry={entry}
+              disabled={pending}
+              onClick={() => resolve(entry, entry.type === "goal" ? "achieved" : "done")}
+            />
+          )
+        }
       />
-      <select
-        value={newCategoryId}
-        onChange={(e) => setNewCategoryId(e.target.value)}
-        className="field hidden w-40 shrink-0 sm:block"
-        aria-label="Project"
-      >
-        <option value="">No project</option>
-        {categories.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.name}
-          </option>
-        ))}
-      </select>
-      <button
-        type="submit"
-        disabled={busy || !newTitle.trim()}
-        className="btn-plain shrink-0 px-3.5"
-      >
-        <Plus className="h-4 w-4" />
-        Add
-      </button>
-    </form>
-  );
+    );
+  }
 
-  const todoSection = (
-    <Section
-      title="To do"
-      count={groups.todos.length}
-      hint="Quick reminders — every 3 you finish earns a pick."
-      collapsed={collapsed.has("todo")}
-      onToggle={() => toggleSection("todo")}
-    >
-      {todoQuickAdd}
-      <ul className={`${listClass} mt-2`}>
-        {groups.todos.length === 0 ? (
-          <EmptyHint text="No reminders yet — quick add one above." />
-        ) : (
-          groups.todos.map((entry) => {
-            const dl = todoDeadline(entry);
-            // Late: past its deadline, or planned for a week that is over.
-            return activeRow(entry, {
-              overdue:
-                (dl != null && dl.getTime() <= now.getTime()) ||
-                (entry.plan_week != null && entry.plan_week < weekKey(now)),
-            });
-          })
-        )}
-      </ul>
-    </Section>
-  );
+  // ----- sections -----
+
+  const canAddTodos = !query && (typeFilter === "all" || typeFilter === "todo");
+  const addPlaceholder = activeProject
+    ? `Add a to-do to ${activeProject.name}`
+    : "Add a to-do";
+
+  function listSection(
+    key: SectionKey,
+    title: string,
+    items: Item[],
+    opts: {
+      hint?: string;
+      /** The week a new to-do goes to — `null` for none; omit for no add row. */
+      addWeek?: string | null;
+      addLabel?: string;
+      /** Shown even when empty (unless searching): the weeks. */
+      keep?: boolean;
+    } = {},
+  ) {
+    const withAdd = opts.addWeek !== undefined && canAddTodos;
+    if (items.length === 0 && !withAdd && !(opts.keep && !query)) return null;
+    return (
+      <Section
+        key={key}
+        title={title}
+        count={items.length > 0 ? items.length : undefined}
+        hint={opts.hint}
+        collapsed={collapsed.has(key)}
+        onToggle={() => toggleSection(key)}
+        className="mt-6"
+      >
+        <ul className="card list-group overflow-hidden" aria-label={title}>
+          {items.map((item) => row(item, key))}
+          {withAdd ? (
+            <AddRow
+              inputRef={key === "week" ? weekAddRef : undefined}
+              placeholder={addPlaceholder}
+              label={opts.addLabel ?? "Add a to-do"}
+              onAdd={(text) => addTodo(text, opts.addWeek ?? null)}
+            />
+          ) : (
+            items.length === 0 && (
+              <li className="px-4 py-4 text-center text-sm text-neutral-500">
+                Nothing planned.
+              </li>
+            )
+          )}
+        </ul>
+      </Section>
+    );
+  }
+
+  const filterCount =
+    (typeFilter !== "all" ? 1 : 0) +
+    (activeProject ? 1 : 0) +
+    (showEvents && typeFilter === "all" ? 1 : 0);
+  const filtering = Boolean(query) || filterCount > 0;
+  const nothingShown =
+    groups.overdue.length +
+      groups.week.length +
+      groups.next.length +
+      groups.later.length +
+      groups.nodate.length +
+      groups.archive.length ===
+    0;
+  const hasArchive =
+    groups.archive.length > 0 ||
+    (!filtering && (archivedPartnerGoals > 0 || archivedJournalEntries > 0));
+  const archiveShown = archiveAll
+    ? groups.archive
+    : groups.archive.slice(0, ARCHIVE_PREVIEW);
+
+  function clearFilters() {
+    setTypeFilter("all");
+    setProjectFilter("all");
+    setShowEvents(false);
+    setSearch("");
+    setSearchOpen(false);
+  }
 
   const newButton = (
     <button
@@ -788,21 +891,16 @@ export default function PlannerView({
     </button>
   );
 
-  const hasArchive =
-    groups.archive.length > 0 || archivedPartnerGoals > 0 || archivedJournalEntries > 0;
-
   return (
-    // Centred like the other tabs; only the xl two-column board goes full-width.
-    <div className="mx-auto w-full max-w-4xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6 xl:max-w-none">
+    // One column, centred and narrow enough to read across at a glance.
+    <div className="mx-auto w-full max-w-2xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6">
       <PageHeader
         title="Planner"
         meta={
-          // The section headers carry the counts; on a phone the title row
-          // only has room for the actions.
-          groups.review.length > 0 && (
-            <span className="hidden sm:inline">
-              {groups.review.length} to review
-            </span>
+          // The Overdue section says it too; on a phone the title row only
+          // has room for the actions.
+          groups.overdue.length > 0 && (
+            <span className="hidden sm:inline">{groups.overdue.length} overdue</span>
           )
         }
         actions={
@@ -817,13 +915,16 @@ export default function PlannerView({
               <Search className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
             </button>
             <button
-              onClick={() => setProjectsOpen(true)}
-              className="btn-plain px-3 sm:py-1.5"
-              aria-label="Projects"
-              title="Projects"
+              onClick={() => setFilterOpen(true)}
+              className={`btn-plain px-3 sm:py-1.5 ${
+                filterCount > 0 ? "bg-neutral-600 text-white" : ""
+              }`}
+              aria-label={filterCount > 0 ? `Filter, ${filterCount} on` : "Filter"}
+              title="Filter"
             >
-              <FolderCog className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
-              <span className="hidden sm:inline">Projects</span>
+              <ListFilter className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
+              <span className="hidden sm:inline">Filter</span>
+              {filterCount > 0 && <span className="tabular-nums">{filterCount}</span>}
             </button>
             {newButton}
           </>
@@ -833,7 +934,7 @@ export default function PlannerView({
 
       {/* search: opens on demand and gets out of the way when empty */}
       {(searchOpen || search) && (
-        <div className="relative mt-3 sm:max-w-md">
+        <div className="relative mt-3">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
           <input
             ref={searchRef}
@@ -869,137 +970,111 @@ export default function PlannerView({
         </div>
       )}
 
-      {/* filters */}
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <div className="segmented">
-          {TYPE_FILTERS.map((f) => (
-            <button
-              key={f.key}
-              onClick={() => setTypeFilter(f.key)}
-              aria-pressed={typeFilter === f.key}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        <button
-          onClick={() => setShowEvents((v) => !v)}
-          disabled={typeFilter !== "all"}
-          aria-pressed={showEvents && typeFilter === "all"}
-          title={
-            typeFilter !== "all"
-              ? "Events show with the All filter"
-              : "Show upcoming events in the list"
-          }
-          className="chip disabled:opacity-40"
-        >
-          {showEvents && typeFilter === "all" ? (
-            <Eye className="h-3.5 w-3.5" />
-          ) : (
-            <EyeOff className="h-3.5 w-3.5" />
+      {/* the filters that are on, each one tap away from off */}
+      {filterCount > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Active filters">
+          {typeFilter !== "all" && (
+            <FilterChip
+              label={TYPE_FILTERS.find((f) => f.key === typeFilter)?.label ?? ""}
+              onClear={() => setTypeFilter("all")}
+            />
           )}
-          Events
-        </button>
-      </div>
-      <div className="mt-2.5 border-b border-neutral-800/80 pb-4">
-        <ProjectChips
-          categories={categories}
-          value={projectFilter}
-          onChange={setProjectFilter}
-        />
-      </div>
-
-      {/* Two-column board on wide screens: the left column holds everything
-          time-driven (review decisions, what's coming up), the right column
-          the backlog (unplanned items, quick reminders). Stacks below xl.
-          Quick add lives inside the To do section (see todoQuickAdd). */}
-      {typeFilter === "todo" ? (
-        todoSection
-      ) : (
-        // min-w-0 on the columns: a grid item defaults to its content's
-        // min-content width, which a long entry title pushed past the phone
-        // viewport.
-        <div className="grid items-start gap-x-10 xl:grid-cols-2">
-          <div className="min-w-0">
-            {reviewSection}
-            {upcomingSection}
-          </div>
-          <div className="min-w-0">
-            {toPlanSection}
-            {typeFilter === "all" && todoSection}
-          </div>
+          {activeProject && (
+            <FilterChip
+              label={activeProject.name}
+              onClear={() => setProjectFilter("all")}
+            />
+          )}
+          {showEvents && typeFilter === "all" && (
+            <FilterChip label="With events" onClear={() => setShowEvents(false)} />
+          )}
         </div>
       )}
 
-      {/* archive */}
-      {hasArchive && (
-        <div className="mt-8">
-          <button
-            onClick={() => setShowArchive((v) => !v)}
-            aria-expanded={showArchive}
-            className="-ml-1 flex min-h-11 items-center gap-1.5 rounded-lg px-1 text-sm font-medium text-neutral-500 transition-colors hover:text-neutral-300"
-          >
-            <ChevronDown
-              className={`h-4 w-4 transition-transform ${showArchive ? "" : "-rotate-90"}`}
-            />
-            Archive
-            {groups.archive.length > 0 && (
-              <span className="font-normal text-neutral-600">
-                {groups.archive.length}
-              </span>
-            )}
+      {filtering && nothingShown ? (
+        <div className="card mt-6 flex flex-col items-center gap-3 px-4 py-8 text-center">
+          <p className="text-sm text-neutral-400">No matches.</p>
+          <button onClick={clearFilters} className="btn-plain px-3.5 py-2 text-xs">
+            Clear search and filters
           </button>
-          {showArchive && (
-            <>
+        </div>
+      ) : (
+        <>
+          {listSection("overdue", "Overdue", groups.overdue, {
+            hint: "Time's up — tick it off, plan it again, or cancel it.",
+          })}
+          {listSection("week", `This week · KW ${thisKw}`, groups.week, {
+            hint: weekRangeLabel(weekStart),
+            addWeek: thisKey,
+            addLabel: `Add a to-do for this week (KW ${thisKw})`,
+            keep: true,
+          })}
+          {listSection("next", `Next week · KW ${nextKw}`, groups.next, {
+            hint: weekRangeLabel(nextStart),
+            addWeek: nextKey,
+            addLabel: `Add a to-do for next week (KW ${nextKw})`,
+            keep: true,
+          })}
+          {listSection("later", "Later", groups.later)}
+          {listSection("nodate", "No date", groups.nodate, {
+            hint: "No day or week yet — plan them when you know.",
+            addWeek: null,
+            addLabel: "Add a to-do without a week",
+          })}
+
+          {hasArchive && (
+            <Section
+              title="Archive"
+              count={groups.archive.length > 0 ? groups.archive.length : undefined}
+              collapsed={collapsed.has("archive")}
+              onToggle={() => toggleSection("archive")}
+              className="mt-8"
+            >
               {groups.archive.length > 0 && (
-                <ul className="mt-1 flex flex-col gap-2">
-                  {groups.archive.map(archiveRow)}
+                <ul className="card list-group overflow-hidden" aria-label="Archive">
+                  {archiveShown.map((entry) =>
+                    row(
+                      { entry, at: 0, timed: false, label: STATUS_LABEL[entry.status] },
+                      "archive",
+                    ),
+                  )}
                 </ul>
               )}
-              {archivedPartnerGoals > 0 && (
-                // The Partner track left the tab bar; its record lives on here.
-                <Link
-                  href="/partner"
-                  className="card mt-2 flex items-center gap-3 px-4 py-3 transition-opacity active:opacity-60"
+              {groups.archive.length > archiveShown.length && (
+                <button
+                  onClick={() => setArchiveAll(true)}
+                  className="mt-2 min-h-11 w-full rounded-2xl text-xs font-medium text-neutral-400 transition-colors hover:text-neutral-200"
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-neutral-800 text-neutral-400">
-                    <Archive className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm text-neutral-100">
-                      Partner track
-                    </span>
-                    <span className="block text-xs text-neutral-500">
-                      Archived · {archivedPartnerGoals} weekly{" "}
-                      {archivedPartnerGoals === 1 ? "goal" : "goals"} and their
-                      notes
-                    </span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-neutral-600" />
-                </Link>
+                  Show all {groups.archive.length}
+                </button>
               )}
-              {archivedJournalEntries > 0 && (
-                // Focus took the Journal's tab; what was written is kept here.
-                <Link
-                  href="/journal"
-                  className="card mt-2 flex items-center gap-3 px-4 py-3 transition-opacity active:opacity-60"
-                >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-neutral-800 text-neutral-400">
-                    <Archive className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm text-neutral-100">Journal</span>
-                    <span className="block text-xs text-neutral-500">
-                      Archived · {archivedJournalEntries}{" "}
-                      {archivedJournalEntries === 1 ? "entry" : "entries"}
-                    </span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-neutral-600" />
-                </Link>
+              {!filtering && (archivedPartnerGoals > 0 || archivedJournalEntries > 0) && (
+                <ul className="card list-group mt-2 overflow-hidden">
+                  {archivedPartnerGoals > 0 && (
+                    // The Partner track left the tab bar; its record lives on here.
+                    <ArchiveLink
+                      href="/partner"
+                      title="Partner track"
+                      meta={`Archived · ${archivedPartnerGoals} weekly ${
+                        archivedPartnerGoals === 1 ? "goal" : "goals"
+                      } and their notes`}
+                    />
+                  )}
+                  {archivedJournalEntries > 0 && (
+                    // Focus took the Journal's tab; what was written is kept here.
+                    <ArchiveLink
+                      href="/journal"
+                      title="Journal"
+                      meta={`Archived · ${archivedJournalEntries} ${
+                        archivedJournalEntries === 1 ? "entry" : "entries"
+                      }`}
+                    />
+                  )}
+                </ul>
               )}
-            </>
+            </Section>
           )}
-        </div>
+        </>
       )}
 
       {modal && (
@@ -1040,6 +1115,31 @@ export default function PlannerView({
           }
           onUnschedule={() => unschedule(planEntry)}
           onClose={() => setPlanEntry(null)}
+        />
+      )}
+
+      {menu && (
+        <ActionSheet
+          entry={menu.entry}
+          actions={actionsFor(menu.entry, menu.section)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+
+      {filterOpen && (
+        <FilterSheet
+          typeFilter={typeFilter}
+          onTypeFilter={setTypeFilter}
+          projectFilter={activeProject ? projectFilter : "all"}
+          onProjectFilter={setProjectFilter}
+          showEvents={showEvents}
+          onShowEvents={setShowEvents}
+          categories={categories}
+          onManageProjects={() => {
+            setFilterOpen(false);
+            setProjectsOpen(true);
+          }}
+          onClose={() => setFilterOpen(false)}
         />
       )}
 
@@ -1109,85 +1209,387 @@ function TypeGlyph({ entry }: { entry: Entry }) {
   );
 }
 
-function EntryRow({
+/**
+ * One line of a section: the check, the title with its project, and on the
+ * right when it is due. The actions stay out of sight until they are wanted —
+ * on desktop they take the date's place under the pointer (or the keyboard
+ * focus), on a phone they sit behind ⋯. `always` keeps them out (Overdue).
+ */
+function Row({
   entry,
   project,
+  label,
+  late,
   struck,
-  overdue,
-  onOpen,
-  leading,
+  pending,
+  mode,
   actions,
+  onOpen,
+  onMenu,
+  leading,
 }: {
   entry: Entry;
   project?: Category;
+  label?: string;
+  late?: boolean;
   struck?: boolean;
-  overdue?: boolean;
+  pending?: boolean;
+  mode: "always" | "hover";
+  actions: RowAction[];
   onOpen: () => void;
+  onMenu: () => void;
   leading: React.ReactNode;
-  actions: React.ReactNode;
 }) {
-  const deadline = entry.type === "todo" ? todoDeadline(entry) : null;
-  // To-dos, and tasks planned for a week rather than a date, show their KW.
-  const planWeek =
-    entry.plan_week && (entry.type === "todo" || !entry.start_at)
-      ? fromDateKey(entry.plan_week)
-      : null;
-  return (
-    <li className="card flex items-center py-1 pl-1 pr-1.5">
-      {leading}
-      <button onClick={onOpen} className="min-w-0 flex-1 py-2 pr-2 text-left">
-        <p
-          className={`line-clamp-2 text-sm leading-snug sm:line-clamp-1 ${
-            struck ? "text-neutral-500 line-through" : "text-neutral-100"
-          }`}
+  const icons = actions
+    .filter((a) => !a.menuOnly)
+    .map((a) => {
+      const Icon = a.icon;
+      return (
+        <button
+          key={a.key}
+          type="button"
+          onClick={a.run}
+          disabled={pending}
+          className="icon-btn disabled:opacity-40"
+          aria-label={`${a.label}: ${entry.title}`}
+          title={a.hint ?? a.label}
         >
-          {entry.title}
-        </p>
-        {(struck ||
-          project ||
-          deadline ||
-          planWeek ||
-          (entry.type !== "todo" && entry.start_at)) && (
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-neutral-500">
-            {/* archived rows say how they ended: done, cancelled, achieved… */}
-            {struck && (
-              <span className="font-medium text-neutral-400">
-                {STATUS_LABEL[entry.status]}
+          <Icon className="h-[18px] w-[18px]" />
+        </button>
+      );
+    });
+  const hover = mode === "hover";
+  const tone = late ? "font-medium text-accent-bright" : "text-neutral-400";
+  // With its actions always out, a phone row has no room left for the date
+  // beside the title — it goes under it instead.
+  const dateBelow = !hover && Boolean(label);
+  return (
+    <li className="group relative flex items-center pl-0.5 pr-1 transition-colors hover:bg-neutral-800/50 active:bg-neutral-800/50">
+      {leading}
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 items-center gap-3 self-stretch py-2.5 pr-2 text-left"
+      >
+        <span className="min-w-0 flex-1">
+          <span
+            className={`line-clamp-2 text-sm leading-snug sm:line-clamp-1 ${
+              struck ? "text-neutral-500 line-through" : "text-neutral-100"
+            }`}
+          >
+            {entry.title}
+          </span>
+          {(project || dateBelow) && (
+            <span
+              className={`mt-0.5 flex min-w-0 items-center gap-x-2 text-xs text-neutral-500 ${
+                project ? "" : "sm:hidden"
+              }`}
+            >
+              {dateBelow && (
+                <span className={`shrink-0 tabular-nums sm:hidden ${tone}`}>{label}</span>
+              )}
+              {project && <span className="truncate">{project.name}</span>}
+            </span>
+          )}
+        </span>
+        {hover ? (
+          <>
+            {/* desktop: a fixed slot — the date at rest, the actions over it */}
+            <span
+              className={`hidden shrink-0 justify-end text-xs tabular-nums pointer-fine:flex pointer-fine:group-hover:invisible pointer-fine:group-has-[:focus-visible]:invisible ${tone} ${
+                icons.length > 0 ? "min-w-[4.5rem]" : ""
+              }`}
+            >
+              {label}
+            </span>
+            {label && (
+              <span className={`shrink-0 text-xs tabular-nums pointer-fine:hidden ${tone}`}>
+                {label}
               </span>
             )}
-            {project && <span className="min-w-0 truncate">{project.name}</span>}
-            {planWeek && (
-              <span className={overdue && !struck ? "text-accent-bright" : ""}>
-                KW {isoWeek(planWeek)}
-              </span>
-            )}
-            {deadline && (
-              <span className={overdue ? "text-accent-bright" : ""}>
-                {overdue ? "was due " : "due "}
-                {formatDMY(deadline)}
-              </span>
-            )}
-            {entry.type !== "todo" && entry.start_at && (
-              <span className={overdue ? "text-accent-bright" : ""}>
-                {overdue ? "was due " : ""}
-                {formatDMY(new Date(entry.start_at))}
-                {entry.all_day
-                  ? allDayRangeSuffix(entry)
-                  : ` · ${formatTime(new Date(entry.start_at))}`}
-              </span>
-            )}
-          </div>
+          </>
+        ) : (
+          label && (
+            <span className={`hidden shrink-0 text-xs tabular-nums sm:inline ${tone}`}>
+              {label}
+            </span>
+          )
         )}
       </button>
-      <div className="flex shrink-0 items-center">{actions}</div>
+      {hover ? (
+        <>
+          {icons.length > 0 && (
+            // Faded out rather than hidden: a hidden button cannot take the
+            // focus, so tabbing from the row onto it would drop the focus.
+            <span className="pointer-events-none absolute inset-y-0 right-1 hidden items-center opacity-0 transition-opacity duration-150 pointer-fine:flex group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:pointer-events-auto group-has-[:focus-visible]:opacity-100">
+              {icons}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onMenu}
+            disabled={pending}
+            className="icon-btn text-neutral-500 disabled:opacity-40 pointer-fine:hidden"
+            aria-label={`More: ${entry.title}`}
+            title="More"
+          >
+            <Ellipsis className="h-[18px] w-[18px]" />
+          </button>
+        </>
+      ) : (
+        <span className="flex shrink-0 items-center">{icons}</span>
+      )}
     </li>
   );
 }
 
-function EmptyHint({ text }: { text: string }) {
+/**
+ * The last row of a section: type, Enter, and the to-do is there — the field
+ * stays focused for the next one.
+ */
+function AddRow({
+  placeholder,
+  label,
+  onAdd,
+  inputRef,
+}: {
+  placeholder: string;
+  label: string;
+  /** Resolves false when the to-do could not be saved. */
+  onAdd: (title: string) => Promise<boolean>;
+  inputRef?: React.Ref<HTMLInputElement>;
+}) {
+  const [title, setTitle] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const text = title.trim();
+    if (!text) return;
+    setTitle("");
+    // Not saved: hand the text back unless something new was typed meanwhile.
+    if (!(await onAdd(text))) setTitle((current) => current || text);
+  }
+
   return (
-    <li className="px-4 py-5 text-center text-sm text-neutral-500">
-      {text}
+    <li className="transition-colors focus-within:bg-neutral-800/40">
+      <form onSubmit={submit} className="flex items-center pl-0.5 pr-2">
+        <span
+          className="flex h-11 w-11 shrink-0 items-center justify-center text-neutral-500"
+          aria-hidden
+        >
+          <Plus className="h-4 w-4" />
+        </span>
+        <input
+          ref={inputRef}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder={placeholder}
+          aria-label={label}
+          title={label}
+          enterKeyHint="done"
+          autoComplete="off"
+          className="min-w-0 flex-1 bg-transparent py-3 text-sm text-neutral-100 outline-none placeholder:text-neutral-500"
+        />
+        {title.trim() && (
+          <button
+            type="submit"
+            className="shrink-0 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-accent-bright transition-opacity active:opacity-60"
+          >
+            Add
+          </button>
+        )}
+      </form>
+    </li>
+  );
+}
+
+/** A filter that is on, as a chip that turns it off. */
+function FilterChip({ label, onClear }: { label: string; onClear: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClear}
+      data-active="true"
+      className="chip pr-2.5"
+      aria-label={`Remove filter: ${label}`}
+    >
+      {label}
+      <X className="h-3.5 w-3.5 opacity-70" />
+    </button>
+  );
+}
+
+/** The row actions as a list — the ⋯ menu on a phone. */
+function ActionSheet({
+  entry,
+  actions,
+  onClose,
+}: {
+  entry: Entry;
+  actions: RowAction[];
+  onClose: () => void;
+}) {
+  return (
+    <Sheet title={entry.title} onClose={onClose}>
+      <ul className="divide-y divide-neutral-700/60 overflow-hidden rounded-xl bg-neutral-800">
+        {actions.map((a) => {
+          const Icon = a.icon;
+          return (
+            <li key={a.key}>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  a.run();
+                }}
+                className={`flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] transition-colors active:bg-neutral-700 ${
+                  a.destructive ? "text-accent-bright" : "text-neutral-100"
+                }`}
+              >
+                <Icon className="h-[18px] w-[18px] shrink-0" />
+                {a.label}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </Sheet>
+  );
+}
+
+/** What the list shows: one kind or all, one project or all, events or not. */
+function FilterSheet({
+  typeFilter,
+  onTypeFilter,
+  projectFilter,
+  onProjectFilter,
+  showEvents,
+  onShowEvents,
+  categories,
+  onManageProjects,
+  onClose,
+}: {
+  typeFilter: TypeFilter;
+  onTypeFilter: (value: TypeFilter) => void;
+  projectFilter: string;
+  onProjectFilter: (value: string) => void;
+  showEvents: boolean;
+  onShowEvents: (value: boolean) => void;
+  categories: Category[];
+  onManageProjects: () => void;
+  onClose: () => void;
+}) {
+  const active = typeFilter !== "all" || projectFilter !== "all" || showEvents;
+  return (
+    <Sheet
+      title="Filter"
+      icon={<ListFilter className="h-5 w-5 shrink-0 text-neutral-400" />}
+      onClose={onClose}
+      footer={(close) => (
+        <>
+          {active && (
+            <button
+              type="button"
+              onClick={() => {
+                onTypeFilter("all");
+                onProjectFilter("all");
+                onShowEvents(false);
+              }}
+              className="btn-ghost -ml-2 px-2.5"
+            >
+              Reset
+            </button>
+          )}
+          <button type="button" onClick={close} className="btn-primary ml-auto px-5">
+            Done
+          </button>
+        </>
+      )}
+    >
+      <section aria-label="Kind">
+        <p className="section-label">Show</p>
+        <div className="segmented mt-2 flex w-full" role="group" aria-label="Kind">
+          {TYPE_FILTERS.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => onTypeFilter(f.key)}
+              aria-pressed={typeFilter === f.key}
+              className="flex-1"
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="mt-6" aria-label="Project">
+        <div className="flex items-center justify-between gap-2">
+          <p className="section-label">Project</p>
+          <button
+            type="button"
+            onClick={onManageProjects}
+            className="btn-ghost -mr-2 px-2.5 py-1.5 text-xs"
+          >
+            <FolderCog className="h-3.5 w-3.5" />
+            Manage projects
+          </button>
+        </div>
+        {categories.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => onProjectFilter("all")}
+              aria-pressed={projectFilter === "all"}
+              className="chip chip-raised"
+            >
+              All projects
+            </button>
+            {categories.map((category) => (
+              <button
+                key={category.id}
+                type="button"
+                onClick={() =>
+                  onProjectFilter(projectFilter === category.id ? "all" : category.id)
+                }
+                aria-pressed={projectFilter === category.id}
+                className="chip chip-raised"
+              >
+                {category.name}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-2 text-sm text-neutral-500">No projects yet.</p>
+        )}
+      </section>
+
+      {typeFilter === "all" && (
+        <div className="mt-6 rounded-xl bg-neutral-800 px-3.5">
+          <Switch checked={showEvents} onChange={onShowEvents} label="Show events" />
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+/** A record kept in the archive: the Partner track, the Journal. */
+function ArchiveLink({ href, title, meta }: { href: string; title: string; meta: string }) {
+  return (
+    <li>
+      <Link
+        href={href}
+        className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-neutral-800/50 active:opacity-60"
+      >
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-neutral-800 text-neutral-400">
+          <Archive className="h-4 w-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm text-neutral-100">{title}</span>
+          <span className="block text-xs text-neutral-500">{meta}</span>
+        </span>
+        <ChevronRight className="h-4 w-4 shrink-0 text-neutral-600" />
+      </Link>
     </li>
   );
 }
