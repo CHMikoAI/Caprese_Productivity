@@ -8,6 +8,7 @@ import { ChevronDown } from "lucide-react";
  * so its controls stay clickable on their own.
  */
 export default function Section({
+  id,
   title,
   count,
   hint,
@@ -17,6 +18,8 @@ export default function Section({
   className = "mt-5",
   children,
 }: {
+  /** An anchor to jump to (the planner's sidebar). */
+  id?: string;
   title: string;
   count?: number;
   hint?: string;
@@ -28,7 +31,7 @@ export default function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className={className}>
+    <section id={id} className={className}>
       <div className="flex min-h-11 items-center gap-2">
         <button
           onClick={onToggle}
