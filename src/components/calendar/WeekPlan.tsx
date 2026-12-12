@@ -339,7 +339,10 @@ export default function WeekPlan({
       <div
         className={
           variant === "panel"
-            ? "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-2 2xl:px-5"
+            ? // The scrollbar's gutter (kept even when nothing scrolls) makes up
+              // most of the right margin, so the cards sit centred while the
+              // thumb, when it shows, stays clear of them.
+              "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-6 pl-4 pr-2 pt-2 [scrollbar-gutter:stable] 2xl:pl-5 2xl:pr-3"
             : "mx-auto w-full max-w-xl px-4 pt-4 pb-page"
         }
       >

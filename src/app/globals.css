@@ -603,27 +603,56 @@ h3 {
   }
 }
 
-/* Subtle scrollbars that fit the dark surfaces — for a mouse only. A touch
-   screen keeps its own indicators, which appear while scrolling and get out of
-   the way again. In the base layer, so `.chip-scroller` (components) can switch
-   them off: an unlayered rule would win over it, and current browsers ignore
-   `::-webkit-scrollbar` once `scrollbar-width` is set. */
+/* Scrollbars for a mouse, the way a Mac draws its own: a slim rounded thumb
+   that floats in its gutter — no arrows, no track — shows only on the scroller
+   under the pointer and widens a little when grabbed. A touch screen keeps its
+   own indicators, which appear while scrolling and get out of the way again.
+   Chromium and Safari draw these from `::-webkit-scrollbar`, which they honour
+   only while `scrollbar-width` and `scrollbar-color` are unset, so those two
+   are for Firefox alone, which has nothing else. In the base layer, so
+   `.chip-scroller` (components) can switch them off. */
 @layer base {
   @media (hover: hover) and (pointer: fine) {
-    * {
-      scrollbar-width: thin;
-      scrollbar-color: var(--color-neutral-700) transparent;
+    @supports selector(::-webkit-scrollbar) {
+      /* The thumb's colour lives on the scroller itself: set on every element
+         (so a hovered ancestor doesn't hand it down) and changed by its own
+         hover — a change to the scroller's own style, which is what makes
+         Chromium repaint the bar; a bare `:hover::-webkit-scrollbar-thumb`
+         rule is not. */
+      * {
+        --scrollbar-thumb: transparent;
+      }
+      :hover {
+        --scrollbar-thumb: rgb(255 255 255 / 0.2);
+      }
+      ::-webkit-scrollbar {
+        width: 12px;
+        height: 12px;
+      }
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-button {
+        display: none;
+      }
+      ::-webkit-scrollbar-thumb {
+        border: 3px solid transparent;
+        border-radius: 9999px;
+        background-clip: padding-box;
+        background-color: var(--scrollbar-thumb);
+      }
+      ::-webkit-scrollbar-thumb:hover,
+      ::-webkit-scrollbar-thumb:active {
+        border-width: 2px;
+        background-color: rgb(255 255 255 / 0.36);
+      }
     }
-    ::-webkit-scrollbar {
-      width: 8px;
-      height: 8px;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: var(--color-neutral-700);
-      border-radius: 4px;
-    }
-    ::-webkit-scrollbar-track {
-      background: transparent;
+    @supports not selector(::-webkit-scrollbar) {
+      * {
+        scrollbar-width: thin;
+        scrollbar-color: rgb(255 255 255 / 0.2) transparent;
+      }
     }
   }
 }
