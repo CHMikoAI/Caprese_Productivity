@@ -1810,7 +1810,10 @@ function PlannerSidebar({
     "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors";
   return (
     <aside className="hidden lg:block" aria-label="Planner overview">
-      <div className="sticky top-6 flex max-h-[calc(100dvh-7.5rem)] flex-col gap-6 overflow-y-auto pb-4">
+      {/* On a short screen it scrolls on its own. Its scrollbar gets a gutter
+          out in the gap beside the list, clear of the content (which keeps the
+          column's width), and the bottom edge fades so the cut says "more". */}
+      <div className="sticky top-6 -mr-6 flex max-h-[calc(100dvh-7.5rem)] flex-col gap-6 overflow-y-auto pb-6 pr-3 [scrollbar-gutter:stable] [mask-image:linear-gradient(to_bottom,#000_calc(100%_-_1.5rem),transparent)]">
         <div className="segmented flex w-full" role="group" aria-label="Show">
           {TYPE_FILTERS.map((f) => (
             <button
