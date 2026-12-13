@@ -8,8 +8,8 @@ import {
   CheckCircle2,
   Flame,
   Gift,
+  History as HistoryIcon,
   Info,
-  Layers,
   ListChecks,
   Minus,
   Plus,
@@ -246,99 +246,74 @@ export default function PantryView({
   }
 
   // ----- render -----
+  // The page runs the way the pantry works: ① picks are drawn into
+  // ② ingredients, which are crafted into ③ salads, which are redeemed — and
+  // the history keeps what they became. One column on a phone; on a wide
+  // screen the three steps stand side by side, the history under them.
 
-  const bank = (
-    <section aria-label="Salads ready" className="card relative overflow-hidden p-5">
-      <div className="flex items-center gap-4">
-        <ArtTile src={art.salad} alt="Caprese salad" size={72} warm />
-        <div className="min-w-0 flex-1">
-          <p className="text-sm text-neutral-400">Ready to redeem</p>
-          <p className="flex items-baseline gap-2">
-            <span
-              key={ready}
-              className="inline-block animate-count-pulse text-4xl font-bold tabular-nums tracking-tight text-neutral-50"
-            >
-              {ready}
-            </span>
-            <span className="text-base font-medium text-neutral-400">
-              {ready === 1 ? "salad" : "salads"}
-            </span>
-          </p>
-          <p className={`text-base font-semibold tabular-nums ${ready > 0 ? MONEY : "text-neutral-500"}`}>
-            ≈ {formatChf(ready * SALAD_VALUE_CHF)}
-          </p>
-        </div>
-      </div>
-      <button
-        onClick={() => setRedeeming(true)}
-        disabled={ready === 0}
-        className="btn-primary mt-4 w-full"
-      >
-        <Gift className="h-4 w-4" />
-        {ready > 1 ? "Redeem salads" : "Redeem salad"}
-      </button>
-      <p className="mt-3 text-xs leading-relaxed text-neutral-500">
-        One salad ≈ {formatChf(SALAD_VALUE_CHF)} to spend on something real.
-      </p>
-    </section>
-  );
+  const missing = INGREDIENTS.filter((ing) => inventory[ing] < SALAD_RECIPE[ing])
+    .map((ing) => `${SALAD_RECIPE[ing] - inventory[ing]} ${INGREDIENT_META[ing].label.toLowerCase()}`)
+    .join(", ");
+  const drawing = table.length > 0;
 
-  const drawArea = (
-    <section aria-label="Draw cards" className="card p-5">
-      {table.length === 0 ? (
-        <>
-          <div className="flex items-center gap-4">
-            <MiniDeck art={art.tomato} empty={picks === 0} />
-            <div className="min-w-0 flex-1">
-              <p className="text-base font-semibold text-neutral-50">
-                {picks > 0
-                  ? `${picks} ${picks === 1 ? "card" : "cards"} to draw`
-                  : "No picks right now"}
-              </p>
-              <p className="mt-0.5 text-sm leading-snug text-neutral-400">
-                {picks > 0
-                  ? "Every pick draws one ingredient."
-                  : "Focus, finish tasks and goals to earn picks."}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setEarnOpen(true)}
-              className="icon-btn -mr-2 -mt-1 self-start"
-              aria-label="How to earn picks"
-              title="How to earn picks"
-            >
-              <Info className="h-5 w-5" />
+  const picksCard = (
+    <StepCard
+      step={1}
+      title="Picks"
+      aside={
+        // With nothing to draw, the card's own button says it instead.
+        (drawing || picks > 0) && (
+          <button
+            type="button"
+            onClick={() => setEarnOpen(true)}
+            className="icon-btn -my-2 -mr-2"
+            aria-label="How to earn picks"
+            title="How to earn picks"
+          >
+            <Info className="h-[18px] w-[18px]" />
+          </button>
+        )
+      }
+      footer={
+        drawing ? (
+          unflipped === 0 && (
+            <button onClick={() => setTable([])} className="btn-plain w-full">
+              {picks > 0
+                ? `Back to the deck (${picks} ${picks === 1 ? "pick" : "picks"} left)`
+                : "Done"}
             </button>
-          </div>
-          {picks > 0 && (
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <button
-                onClick={() => draw(1)}
-                disabled={busyDraw}
-                title="Draw (D)"
-                className="btn-primary"
-              >
-                Draw 1
-              </button>
-              <button
-                onClick={() => draw(picks)}
-                disabled={busyDraw || picks < 2}
-                className="btn-plain"
-              >
+          )
+        ) : picks > 0 ? (
+          <div className={`grid gap-2 ${picks > 1 ? "grid-cols-2" : ""}`}>
+            <button
+              onClick={() => draw(1)}
+              disabled={busyDraw}
+              title="Draw (D)"
+              className="btn-primary"
+            >
+              Draw 1
+            </button>
+            {picks > 1 && (
+              <button onClick={() => draw(picks)} disabled={busyDraw} className="btn-plain">
                 Draw all {picks}
               </button>
-            </div>
-          )}
-        </>
-      ) : (
+            )}
+          </div>
+        ) : (
+          <button type="button" onClick={() => setEarnOpen(true)} className="btn-plain w-full">
+            How to earn picks
+          </button>
+        )
+      }
+    >
+      {drawing ? (
         <>
           <p className="text-sm text-neutral-300">
             {unflipped > 0
               ? `Tap a card to flip it — ${unflipped} left.`
               : "All revealed and added to your ingredients."}
           </p>
-          <div className="mt-4 grid grid-cols-3 justify-items-center gap-3 sm:grid-cols-4">
+          <div className="mt-4 grid grid-cols-3 justify-items-center gap-3 sm:grid-cols-4 lg:grid-cols-3">
             {table.map((card, i) => (
               <FlipCard
                 key={card.id}
@@ -350,27 +325,45 @@ export default function PantryView({
               />
             ))}
           </div>
-          {unflipped === 0 && (
-            <button onClick={() => setTable([])} className="btn-plain mt-4 w-full">
-              {picks > 0
-                ? `Back to the deck (${picks} ${picks === 1 ? "pick" : "picks"} left)`
-                : "Done"}
-            </button>
-          )}
         </>
+      ) : (
+        <div className="flex items-center gap-4">
+          <MiniDeck art={art.tomato} empty={picks === 0} />
+          <div className="min-w-0 flex-1">
+            <Figure value={picks} unit={picks === 1 ? "card to draw" : "cards to draw"} />
+            <p className="mt-1 text-sm leading-snug text-neutral-400">
+              {picks > 0
+                ? "Every pick draws one ingredient."
+                : "Focus, finish tasks and goals to earn picks."}
+            </p>
+          </div>
+        </div>
       )}
-    </section>
+    </StepCard>
   );
 
-  const missing = INGREDIENTS.filter((ing) => inventory[ing] < SALAD_RECIPE[ing])
-    .map((ing) => `${SALAD_RECIPE[ing] - inventory[ing]} ${INGREDIENT_META[ing].label.toLowerCase()}`)
-    .join(", ");
-
-  const ingredients = (
-    <section aria-label="Ingredients" className="card relative overflow-hidden p-5">
-      {celebrating && <ConfettiBurst />}
-      <h2 className="text-base font-semibold text-neutral-50">Ingredients</h2>
-      <ul className="mt-4 grid grid-cols-4 gap-2 sm:gap-3">
+  const ingredientsCard = (
+    <StepCard
+      step={2}
+      title="Ingredients"
+      footer={
+        <div className={`grid gap-2 ${canMake > 1 ? "grid-cols-2" : ""}`}>
+          <button
+            onClick={() => craft(1)}
+            disabled={canMake === 0 || busyCraft}
+            className={canMake > 0 ? "btn-primary" : "btn-plain"}
+          >
+            {busyCraft ? "Crafting…" : "Craft salad"}
+          </button>
+          {canMake > 1 && (
+            <button onClick={() => craft(canMake)} disabled={busyCraft} className="btn-plain">
+              Craft all {canMake}
+            </button>
+          )}
+        </div>
+      }
+    >
+      <ul className="grid grid-cols-4 gap-2 sm:gap-3">
         {INGREDIENTS.map((ing) => {
           const have = inventory[ing];
           const need = SALAD_RECIPE[ing];
@@ -398,108 +391,133 @@ export default function PantryView({
           );
         })}
       </ul>
+      <p className="mt-4 text-sm leading-snug text-neutral-400">
+        {canMake > 1
+          ? `Enough for ${canMake} salads.`
+          : canMake === 1
+            ? "Enough for a salad."
+            : `Missing ${missing} for a salad.`}
+      </p>
+    </StepCard>
+  );
 
-      <div className="mt-5 flex items-center gap-3 border-t border-neutral-800 pt-4">
-        <ArtTile
-          src={art.salad}
-          alt=""
-          size={48}
-          warm
-          className={celebrating ? "animate-pop-in" : ""}
-        />
+  const saladsCard = (
+    <StepCard
+      step={3}
+      title="Salads"
+      label="Salads ready"
+      aside={
+        <span className="text-xs text-neutral-500">
+          1 salad ≈ {formatChf(SALAD_VALUE_CHF)}
+        </span>
+      }
+      footer={
+        <button
+          onClick={() => setRedeeming(true)}
+          disabled={ready === 0}
+          className={`w-full ${ready > 0 ? "btn-primary" : "btn-plain"}`}
+        >
+          <Gift className="h-4 w-4" />
+          {ready > 1 ? "Redeem salads" : "Redeem salad"}
+        </button>
+      }
+    >
+      <div className="flex items-center gap-4">
+        {/* a freshly crafted salad lands here */}
+        <span className="relative shrink-0">
+          <ArtTile
+            src={art.salad}
+            alt="Caprese salad"
+            size={72}
+            warm
+            className={celebrating ? "animate-pop-in" : ""}
+          />
+          {celebrating && <ConfettiBurst />}
+        </span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-neutral-100">Caprese salad</p>
-          <p className="truncate text-xs text-neutral-500">
-            {canMake > 1
-              ? `Enough for ${canMake} salads`
-              : canMake === 1
-                ? "Ready to craft"
-                : `Missing ${missing}`}
+          <Figure value={ready} unit={ready === 1 ? "salad ready" : "salads ready"} />
+          <p
+            className={`mt-0.5 text-base font-semibold tabular-nums ${
+              ready > 0 ? MONEY : "text-neutral-500"
+            }`}
+          >
+            ≈ {formatChf(ready * SALAD_VALUE_CHF)}
           </p>
         </div>
-        {canMake > 1 && (
-          <button
-            onClick={() => craft(canMake)}
-            disabled={busyCraft}
-            className="btn-plain shrink-0 px-3.5"
-          >
-            All {canMake}
-          </button>
-        )}
-        <button
-          onClick={() => craft(1)}
-          disabled={canMake === 0 || busyCraft}
-          className={`shrink-0 px-4 ${canMake > 0 ? "btn-primary" : "btn-plain"}`}
-        >
-          {busyCraft ? "Crafting…" : "Craft"}
-        </button>
       </div>
+    </StepCard>
+  );
+
+  const history = (
+    <section aria-label="History" className="card mt-4 overflow-hidden lg:mt-5">
+      <div className="px-5 pb-4 pt-5">
+        <CardHeader
+          badge={<HistoryIcon className="h-3.5 w-3.5" />}
+          title="History"
+          aside={
+            redeemedCount > 0 && (
+              <span className="text-sm tabular-nums text-neutral-500">
+                Total{" "}
+                <span className={`font-semibold ${MONEY}`}>
+                  {formatChf(redeemedCount * SALAD_VALUE_CHF)}
+                </span>
+              </span>
+            )
+          }
+        />
+      </div>
+      {redemptions.length > 0 ? (
+        <ul className="list-group border-t-[0.5px] border-neutral-800">
+          {redemptions.map((r) => {
+            const date = formatDMY(new Date(r.at));
+            const amount = `${r.count} ${r.count === 1 ? "salad" : "salads"}`;
+            return (
+              <li key={r.at} className="flex items-center gap-3 px-5 py-3">
+                <ArtTile src={art.salad} alt="" size={36} warm />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-neutral-100">{r.note || "A treat"}</p>
+                  <p className="text-xs text-neutral-500 lg:hidden">
+                    {date} · {amount}
+                  </p>
+                </div>
+                {/* wide screens: date and amount in columns of their own */}
+                <span className="hidden w-28 shrink-0 text-sm tabular-nums text-neutral-400 lg:block">
+                  {date}
+                </span>
+                <span className="hidden w-24 shrink-0 text-sm tabular-nums text-neutral-400 lg:block">
+                  {amount}
+                </span>
+                <span
+                  className={`w-20 shrink-0 text-right text-sm font-semibold tabular-nums ${MONEY}`}
+                >
+                  {formatChf(r.count * SALAD_VALUE_CHF)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="px-5 pb-5 text-sm text-neutral-500">
+          Nothing redeemed yet — what you treat yourself to shows up here.
+        </p>
+      )}
     </section>
   );
 
-
-  const history =
-    redemptions.length > 0 ? (
-      <section aria-label="Redeemed">
-        <h2 className="flex items-baseline justify-between px-1 text-xs font-semibold uppercase tracking-wide text-neutral-500">
-          Redeemed
-          <span className={`normal-case tracking-normal ${MONEY}`}>
-            {formatChf(redeemedCount * SALAD_VALUE_CHF)}
-          </span>
-        </h2>
-        <ul className="card list-group mt-2 overflow-hidden">
-          {redemptions.map((r) => (
-            <li key={r.at} className="flex items-center gap-3 px-4 py-3">
-              <ArtTile src={art.salad} alt="" size={36} warm />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-neutral-100">{r.note || "A treat"}</p>
-                <p className="text-xs text-neutral-500">
-                  {formatDMY(new Date(r.at))} · {r.count} {r.count === 1 ? "salad" : "salads"}
-                </p>
-              </div>
-              <span className={`shrink-0 text-sm font-semibold tabular-nums ${MONEY}`}>
-                {formatChf(r.count * SALAD_VALUE_CHF)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
-    ) : null;
-
   return (
-    <div className="mx-auto w-full max-w-xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6 lg:max-w-5xl">
-      <PageHeader
-        title="Pantry"
-        meta={
-          <button
-            type="button"
-            onClick={() => setEarnOpen(true)}
-            title="How to earn picks"
-            className="flex items-center gap-1.5 rounded-full bg-neutral-900 px-3 py-1 text-sm text-neutral-200 transition-opacity active:opacity-60"
-          >
-            <Layers className="h-3.5 w-3.5 text-accent" />
-            <span
-              key={picks}
-              className="inline-block animate-count-pulse font-semibold tabular-nums"
-            >
-              {picks}
-            </span>
-            {picks === 1 ? "pick" : "picks"}
-          </button>
-        }
-      />
+    <div className="mx-auto w-full max-w-xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6 lg:max-w-6xl">
+      <PageHeader title="Pantry" />
 
-      {/* One column on a phone; side by side on a wide screen. */}
-      <div className="mt-4 grid gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
-        <div className="flex min-w-0 flex-col gap-4">
-          {bank}
-          {drawArea}
-        </div>
-        <div className="flex min-w-0 flex-col gap-4 lg:gap-6">
-          {ingredients}
-          {history}
-        </div>
+      {/* Side by side the cards share one height, so their actions line up;
+          the middle one is a little wider for its four tiles. While cards are
+          on the table the row grows with them — the others keep their
+          content centred rather than jumping to a height of their own. */}
+      <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_1.2fr_1fr] lg:gap-5">
+        {picksCard}
+        {ingredientsCard}
+        {saladsCard}
       </div>
+      {history}
 
       {earnOpen && <EarnSheet onClose={() => setEarnOpen(false)} />}
 
@@ -509,6 +527,79 @@ export default function PantryView({
 
       <Toast message={toast} onDismiss={dismissToast} />
     </div>
+  );
+}
+
+/** A section's title row: a badge (a step's number, or an icon), the title, and what it adds. */
+function CardHeader({
+  badge,
+  title,
+  aside,
+}: {
+  badge: React.ReactNode;
+  title: string;
+  aside?: React.ReactNode;
+}) {
+  return (
+    <div className="flex min-h-7 items-center gap-2.5">
+      <span
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neutral-800 text-xs font-semibold tabular-nums text-neutral-300"
+        aria-hidden
+      >
+        {badge}
+      </span>
+      <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-neutral-50">{title}</h2>
+      {aside}
+    </div>
+  );
+}
+
+/**
+ * One step of the pantry, built the same way every time: its title row, what
+ * there is (centred when the card is stretched to its neighbours' height),
+ * and its actions at the bottom — one filled button when there is something
+ * to do, a quiet one when there is not.
+ */
+function StepCard({
+  step,
+  title,
+  label,
+  aside,
+  footer,
+  children,
+}: {
+  step: number;
+  title: string;
+  /** The region's name, when it should say more than the title. */
+  label?: string;
+  aside?: React.ReactNode;
+  footer?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section
+      aria-label={label ?? title}
+      className="card relative flex min-w-0 flex-col overflow-hidden p-5"
+    >
+      <CardHeader badge={step} title={title} aside={aside} />
+      <div className="mt-4 flex flex-1 flex-col justify-center">{children}</div>
+      {footer && <div className="mt-5">{footer}</div>}
+    </section>
+  );
+}
+
+/** A step's headline number with what it counts. */
+function Figure({ value, unit }: { value: number; unit: string }) {
+  return (
+    <p className="flex items-baseline gap-2">
+      <span
+        key={value}
+        className="inline-block animate-count-pulse text-4xl font-bold tabular-nums tracking-tight text-neutral-50"
+      >
+        {value}
+      </span>
+      <span className="text-base font-medium text-neutral-400">{unit}</span>
+    </p>
   );
 }
 
@@ -703,18 +794,22 @@ function RedeemSheet({
   );
 }
 
-/** Small CSS-only confetti burst used when a salad is crafted. */
+/**
+ * Small CSS-only confetti burst used when a salad is crafted — out of the
+ * middle of whatever positioned box it sits in (the salad), flying past its
+ * edges; the card around it clips them.
+ */
 function ConfettiBurst() {
   const colors = ["#E63946", "#86A34A", "#C7A93B", "#F6F1E7"];
   return (
-    <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+    <span className="pointer-events-none absolute inset-0 z-10" aria-hidden>
       {Array.from({ length: 16 }).map((_, i) => {
         const angle = (i / 16) * Math.PI * 2;
         const dist = 70 + (i % 4) * 26;
         return (
           <span
             key={i}
-            className="absolute bottom-10 left-12 h-2 w-2 animate-confetti rounded-[2px]"
+            className="absolute left-1/2 top-1/2 -ml-1 -mt-1 h-2 w-2 animate-confetti rounded-[2px]"
             style={
               {
                 backgroundColor: colors[i % colors.length],
@@ -726,6 +821,6 @@ function ConfettiBurst() {
           />
         );
       })}
-    </div>
+    </span>
   );
 }
