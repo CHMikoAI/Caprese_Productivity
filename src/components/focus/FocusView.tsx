@@ -18,7 +18,8 @@ import {
 import PageHeader from "@/components/PageHeader";
 import RewardToast, { useRewardToast } from "@/components/RewardToast";
 import Toast, { useToast } from "@/components/Toast";
-import FocusRing, { LAP_COLORS } from "@/components/focus/FocusRing";
+import FocusDial from "@/components/focus/FocusDial";
+import { LAP_COLORS } from "@/components/focus/FocusRing";
 import FocusWeeks from "@/components/focus/FocusWeeks";
 import SessionSheet, { type SessionDraft } from "@/components/focus/SessionSheet";
 import {
@@ -139,10 +140,9 @@ export default function FocusView({
     : active.paused_at
       ? "paused"
       : "running";
-  const now = useNow(
-    state === "running",
-    active ? Date.parse(active.started_at) + active.paused_seconds * 1000 : 0,
-  );
+  // When the running session's clock read 0: its start plus the time paused.
+  const clockZero = active ? Date.parse(active.started_at) + active.paused_seconds * 1000 : null;
+  const now = useNow(state === "running", clockZero ?? 0);
 
   // The note: typed ahead before a start, then the running session's own.
   const [draft, setDraft] = useState("");
@@ -474,72 +474,86 @@ export default function FocusView({
       : `+${focusPicksForHour(fullHours + 1)} in ${formatFocus(Math.max(60, toNextHour))}`;
   const wholeHours = Math.floor(weekSeconds / 3600);
   const restMinutes = Math.floor((weekSeconds % 3600) / 60);
+  // Sizes in the face follow the dial (cqw = 1 % of its width), with a floor
+  // for the small one on a phone.
+  const small = "text-[length:max(0.75rem,3.4cqw)]";
+  const sub = "text-[length:max(0.8125rem,3.9cqw)]";
+  const big = "text-[length:max(2.5rem,14cqw)]";
+  const unit = "text-[length:max(1rem,5cqw)]";
 
-  const hero = (
-    <section aria-label="Timer" className="card relative overflow-hidden px-5 pb-5 pt-6">
-      {burst > 0 && <Confetti key={burst} />}
-
-      <div className="mx-auto w-full max-w-[16.5rem]">
-        <FocusRing
-          seconds={weekSeconds}
-          size={264}
-          stroke={20}
-          fluid
-          label={`${formatFocus(weekSeconds)} of focus this week, goal ${FOCUS_GOAL_HOURS} h`}
-        >
-          {state === "idle" ? (
+  const face =
+    state === "idle" ? (
+      <>
+        <span className={`${small} font-medium uppercase tracking-[0.12em] text-neutral-500`}>
+          This week
+        </span>
+        <span className="mt-[2.5cqw] flex items-baseline font-light leading-none tracking-tight text-neutral-50 tabular-nums">
+          <span className={big}>{wholeHours}</span>
+          <span className={`${unit} ml-[0.8cqw] text-neutral-400`}>h</span>
+          <span className={`${big} ml-[2.5cqw]`}>{restMinutes}</span>
+          <span className={`${unit} ml-[0.8cqw] text-neutral-400`}>min</span>
+        </span>
+        <span className={`${sub} mt-[3.5cqw] flex items-center gap-1 text-neutral-400`}>
+          {reached ? (
             <>
-              <span className="text-xs font-medium text-neutral-500">This week</span>
-              <span className="mt-1 flex items-baseline gap-1 font-semibold leading-none tracking-tight text-neutral-50">
-                <span className="text-[2.75rem]">{wholeHours}</span>
-                <span className="text-lg text-neutral-400">h</span>
-                <span className="ml-1 text-[2.75rem]">{restMinutes}</span>
-                <span className="text-lg text-neutral-400">min</span>
-              </span>
-              <span className="mt-2.5 flex items-center gap-1 text-sm text-neutral-400">
-                {reached ? (
-                  <>
-                    <Check className="h-4 w-4 text-accent-bright" strokeWidth={3} />
-                    Goal reached
-                  </>
-                ) : (
-                  `of ${FOCUS_GOAL_HOURS} h goal`
-                )}
-              </span>
+              <Check className="h-[1.1em] w-[1.1em] text-accent-bright" strokeWidth={3} />
+              Goal reached
             </>
           ) : (
-            <>
-              <span className="flex items-center gap-1.5 text-xs font-medium text-neutral-300">
-                <span
-                  className={`h-2 w-2 rounded-full ${state === "running" ? "animate-pulse" : ""}`}
-                  style={{ backgroundColor: state === "running" ? GO : HOLD }}
-                />
-                {state === "running" ? "Focusing" : "Paused"}
-              </span>
-              <span
-                role="timer"
-                aria-label={`This session: ${formatFocus(sessionSecs)}`}
-                className={`mt-2 text-[3.25rem] font-light leading-none tabular-nums tracking-tight transition-colors ${
-                  state === "paused" ? "text-neutral-400" : "text-neutral-50"
-                }`}
-              >
-                {formatClock(sessionSecs)}
-              </span>
-              <span className="mt-3 text-sm text-neutral-400">
-                Week · {formatFocus(weekSeconds)}
-              </span>
-            </>
+            `of ${FOCUS_GOAL_HOURS} h goal`
           )}
-        </FocusRing>
+        </span>
+      </>
+    ) : (
+      <>
+        <span className={`${small} flex items-center gap-[0.45em] font-medium text-neutral-300`}>
+          <span
+            className={`h-[0.6em] w-[0.6em] rounded-full ${state === "running" ? "animate-pulse" : ""}`}
+            style={{ backgroundColor: state === "running" ? GO : HOLD }}
+          />
+          {state === "running" ? "Focusing" : "Paused"}
+        </span>
+        <span
+          role="timer"
+          aria-label={`This session: ${formatFocus(sessionSecs)}`}
+          className={`${big} mt-[2.5cqw] font-light leading-none tabular-nums tracking-tight transition-colors ${
+            state === "paused" ? "text-neutral-400" : "text-neutral-50"
+          }`}
+        >
+          {formatClock(sessionSecs)}
+        </span>
+        <span className={`${sub} mt-[3.5cqw] text-neutral-400`}>Week · {formatFocus(weekSeconds)}</span>
+      </>
+    );
+
+  const hero = (
+    <section
+      aria-label="Timer"
+      className="card relative overflow-hidden px-5 pb-5 pt-4 lg:px-8 lg:pb-7 lg:pt-6"
+    >
+      {/* On a wide screen the dial takes the height the window has to give
+          (the rest of the card is about 30rem), between 18 and 34rem. */}
+      <div className="mx-auto w-full max-w-[22rem] lg:w-[min(100%,max(18rem,calc(100dvh_-_30rem)),34rem)] lg:max-w-none">
+        <FocusDial
+          seconds={weekSeconds}
+          state={state}
+          // A capped session's clock stands still at 12 h — so does its second hand.
+          anchor={capped ? null : clockZero}
+          pausedAt={active?.paused_at ? Date.parse(active.paused_at) : null}
+          label={`${formatFocus(weekSeconds)} of focus this week, goal ${FOCUS_GOAL_HOURS} h`}
+        >
+          {burst > 0 && <Confetti key={burst} />}
+          {face}
+        </FocusDial>
       </div>
 
       {capped && (
-        <p className="mt-4 rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-medium text-accent-bright">
+        <p className="mx-auto mt-4 max-w-[30rem] rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-medium text-accent-bright">
           A session counts 12 hours at most — stop it and fix the time in the log.
         </p>
       )}
 
-      <div className="mt-6 flex items-center justify-between gap-2">
+      <div className="mx-auto mt-5 flex max-w-[30rem] items-center justify-between gap-2 lg:mt-6">
         <RoundButton
           tone="gray"
           onClick={() => void finish()}
@@ -578,10 +592,10 @@ export default function FocusView({
         maxLength={200}
         autoComplete="off"
         enterKeyHint="done"
-        className="field mt-6 text-center"
+        className="field mx-auto mt-6 block max-w-[30rem] text-center"
       />
 
-      <ul className="mt-4 grid grid-cols-3 gap-2" aria-label="Milestones this week">
+      <ul className="mx-auto mt-4 grid max-w-[30rem] grid-cols-3 gap-2" aria-label="Milestones this week">
         {FOCUS_MILESTONES.map((m, i) => {
           const done = weekSeconds >= m.hours * 3600;
           return (
@@ -694,7 +708,7 @@ export default function FocusView({
   );
 
   return (
-    <div className="mx-auto w-full max-w-xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6 lg:max-w-5xl">
+    <div className="mx-auto w-full max-w-xl flex-1 px-4 pt-5 pb-page sm:px-6 sm:pt-6 lg:max-w-6xl">
       <PageHeader
         title="Focus"
         meta={`KW ${isoWeek(new Date(now))}`}
@@ -711,8 +725,9 @@ export default function FocusView({
         }
       />
 
-      {/* One column on a phone; the timer beside its log on a wide screen. */}
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)] lg:items-start lg:gap-6">
+      {/* One column on a phone; on a wide screen the timer takes the stage
+          and its log runs beside it. */}
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start lg:gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
         <div className="min-w-0 lg:sticky lg:top-6">{hero}</div>
         <div className="min-w-0">{log}</div>
       </div>
@@ -819,7 +834,7 @@ function RoundButton({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`flex h-[5.25rem] w-[5.25rem] shrink-0 items-center justify-center rounded-full text-[0.9375rem] font-semibold ring-[3px] ring-offset-[3px] ring-offset-neutral-900 transition-[opacity,transform] duration-150 active:scale-95 disabled:opacity-40 disabled:active:scale-100 ${
+      className={`flex h-[5.25rem] w-[5.25rem] shrink-0 items-center justify-center rounded-full text-[0.9375rem] font-semibold lg:h-24 lg:w-24 lg:text-base ring-[3px] ring-offset-[3px] ring-offset-neutral-900 transition-[opacity,transform] duration-150 active:scale-95 disabled:opacity-40 disabled:active:scale-100 ${
         color ? "" : "bg-neutral-800 text-neutral-100 ring-neutral-800"
       }`}
       style={
@@ -838,18 +853,18 @@ function RoundButton({
   );
 }
 
-/** A short burst of confetti over the ring when a milestone is reached. */
+/** A short burst of confetti from the middle of the dial when a milestone is reached. */
 function Confetti() {
   const colors = [...LAP_COLORS, "#F6F1E7"];
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-80 overflow-hidden" aria-hidden>
+    <span className="pointer-events-none absolute inset-0 z-10" aria-hidden>
       {Array.from({ length: 22 }).map((_, i) => {
         const angle = (i / 22) * Math.PI * 2;
         const dist = 90 + (i % 4) * 24;
         return (
           <span
             key={i}
-            className="absolute left-1/2 top-[9.5rem] h-2 w-2 animate-confetti rounded-[2px]"
+            className="absolute left-1/2 top-1/2 -ml-1 -mt-1 h-2 w-2 animate-confetti rounded-[2px]"
             style={
               {
                 backgroundColor: colors[i % colors.length],
@@ -861,6 +876,6 @@ function Confetti() {
           />
         );
       })}
-    </div>
+    </span>
   );
 }
