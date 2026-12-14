@@ -529,11 +529,12 @@ export default function FocusView({
   const hero = (
     <section
       aria-label="Timer"
-      className="card relative overflow-hidden px-5 pb-5 pt-4 lg:px-8 lg:pb-7 lg:pt-6"
+      className="card relative overflow-hidden px-5 pb-5 pt-4 lg:grid lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] lg:items-center lg:gap-12 lg:p-8 xl:grid-cols-[minmax(0,32rem)_minmax(0,1fr)] xl:gap-16 xl:px-12"
     >
-      {/* On a wide screen the dial takes the height the window has to give
-          (the rest of the card is about 30rem), between 18 and 34rem. */}
-      <div className="mx-auto w-full max-w-[22rem] lg:w-[min(100%,max(18rem,calc(100dvh_-_30rem)),34rem)] lg:max-w-none">
+      {/* A phone stacks the dial over its controls; a wide screen puts them
+          side by side — the dial as large as its column (and the window's
+          height) allows. */}
+      <div className="mx-auto w-full max-w-[22rem] lg:max-w-[max(18rem,calc(100dvh_-_13rem))]">
         <FocusDial
           seconds={weekSeconds}
           state={state}
@@ -547,134 +548,146 @@ export default function FocusView({
         </FocusDial>
       </div>
 
-      {capped && (
-        <p className="mx-auto mt-4 max-w-[30rem] rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-medium text-accent-bright">
-          A session counts 12 hours at most — stop it and fix the time in the log.
-        </p>
-      )}
-
-      <div className="mx-auto mt-5 flex max-w-[30rem] items-center justify-between gap-2 lg:mt-6">
-        <RoundButton
-          tone="gray"
-          onClick={() => void finish()}
-          disabled={!active || busy}
-          label="Done"
-          title="Stop and log the session"
-        />
-        <div className="min-w-0 flex-1 text-center">
-          <p className="flex items-center justify-center gap-1.5 text-base font-semibold text-neutral-50">
-            <Layers className="h-4 w-4 text-accent" />
-            <span className="tabular-nums">{weekPicks}</span>
-            <span className="text-sm font-normal text-neutral-400">
-              {weekPicks === 1 ? "pick" : "picks"}
-            </span>
+      <div className="mx-auto mt-5 flex w-full max-w-[30rem] flex-col gap-5 lg:mt-0 lg:gap-7">
+        {capped && (
+          <p className="rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-medium text-accent-bright lg:text-sm">
+            A session counts 12 hours at most — stop it and fix the time in the log.
           </p>
-          <p className="mt-0.5 truncate text-xs text-neutral-500">{nextLine}</p>
-        </div>
-        <RoundButton
-          tone={state === "running" ? "hold" : "go"}
-          onClick={toggle}
-          disabled={busy}
-          label={state === "idle" ? "Start" : state === "running" ? "Pause" : "Resume"}
-          title={`${state === "idle" ? "Start" : state === "running" ? "Pause" : "Resume"} (S)`}
-        />
-      </div>
+        )}
 
-      <input
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={saveNote}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-        }}
-        placeholder="What are you working on?"
-        aria-label="What are you working on?"
-        maxLength={200}
-        autoComplete="off"
-        enterKeyHint="done"
-        className="field mx-auto mt-6 block max-w-[30rem] text-center"
-      />
-
-      <ul className="mx-auto mt-4 grid max-w-[30rem] grid-cols-3 gap-2" aria-label="Milestones this week">
-        {FOCUS_MILESTONES.map((m, i) => {
-          const done = weekSeconds >= m.hours * 3600;
-          return (
-            <li
-              key={m.hours}
-              title={`${m.label}: ${m.hours} h — +${m.picks} picks`}
-              className={`flex min-w-0 items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-xs ${
-                done ? "bg-neutral-800 text-neutral-100" : "bg-neutral-800/50 text-neutral-500"
-              }`}
-            >
-              <span
-                className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full"
-                style={
-                  done
-                    ? { backgroundColor: LAP_COLORS[i] }
-                    : { boxShadow: `inset 0 0 0 1.5px ${LAP_COLORS[i]}` }
-                }
-                aria-hidden
-              >
-                {done && <Check className="h-2.5 w-2.5 text-neutral-950" strokeWidth={4} />}
+        <div className="flex items-center justify-between gap-2">
+          <RoundButton
+            tone="gray"
+            onClick={() => void finish()}
+            disabled={!active || busy}
+            label="Done"
+            title="Stop and log the session"
+          />
+          <div className="min-w-0 flex-1 text-center">
+            <p className="flex items-center justify-center gap-1.5 text-base font-semibold text-neutral-50 lg:text-xl">
+              <Layers className="h-4 w-4 text-accent lg:h-5 lg:w-5" />
+              <span className="tabular-nums">{weekPicks}</span>
+              <span className="text-sm font-normal text-neutral-400 lg:text-base">
+                {weekPicks === 1 ? "pick" : "picks"}
               </span>
-              <span className="font-semibold">{m.hours} h</span>
-              <span>+{m.picks}</span>
-              <span className="sr-only">{done ? "reached" : "not yet"}</span>
-            </li>
-          );
-        })}
-      </ul>
-      <p className="mt-2.5 text-center text-xs text-neutral-500">
-        Every other full hour +1 · up to {FOCUS_WEEK_PICKS} picks a week
-      </p>
+            </p>
+            <p className="mt-0.5 truncate text-xs text-neutral-500 lg:mt-1 lg:text-sm">{nextLine}</p>
+          </div>
+          <RoundButton
+            tone={state === "running" ? "hold" : "go"}
+            onClick={toggle}
+            disabled={busy}
+            label={state === "idle" ? "Start" : state === "running" ? "Pause" : "Resume"}
+            title={`${state === "idle" ? "Start" : state === "running" ? "Pause" : "Resume"} (S)`}
+          />
+        </div>
+
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={saveNote}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+          placeholder="What are you working on?"
+          aria-label="What are you working on?"
+          maxLength={200}
+          autoComplete="off"
+          enterKeyHint="done"
+          className="field text-center lg:py-3 lg:text-base"
+        />
+
+        <div>
+          <ul className="grid grid-cols-3 gap-2" aria-label="Milestones this week">
+            {FOCUS_MILESTONES.map((m, i) => {
+              const done = weekSeconds >= m.hours * 3600;
+              return (
+                <li
+                  key={m.hours}
+                  title={`${m.label}: ${m.hours} h — +${m.picks} picks`}
+                  className={`flex min-w-0 items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-xs lg:py-2 lg:text-sm ${
+                    done ? "bg-neutral-800 text-neutral-100" : "bg-neutral-800/50 text-neutral-500"
+                  }`}
+                >
+                  <span
+                    className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full"
+                    style={
+                      done
+                        ? { backgroundColor: LAP_COLORS[i] }
+                        : { boxShadow: `inset 0 0 0 1.5px ${LAP_COLORS[i]}` }
+                    }
+                    aria-hidden
+                  >
+                    {done && <Check className="h-2.5 w-2.5 text-neutral-950" strokeWidth={4} />}
+                  </span>
+                  <span className="font-semibold">{m.hours} h</span>
+                  <span>+{m.picks}</span>
+                  <span className="sr-only">{done ? "reached" : "not yet"}</span>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="mt-2.5 text-center text-xs text-neutral-500">
+            Every other full hour +1 · up to {FOCUS_WEEK_PICKS} picks a week
+          </p>
+        </div>
+      </div>
     </section>
   );
 
   const kw = isoWeek(logStart);
   const log = (
-    <section aria-label="Sessions" className="card overflow-hidden pb-2">
-      <div className="flex items-center gap-1 px-2 pt-2">
-        <button
-          type="button"
-          onClick={() => setLogWeek(toDateKey(addDays(logStart, -7)))}
-          className="icon-btn"
-          aria-label="Previous week"
-        >
-          <ChevronLeft className="h-5 w-5" />
-        </button>
-        <div className="min-w-0 flex-1 text-center">
-          <p className="truncate text-sm font-semibold text-neutral-50">
-            {relativeWeekLabel(logStart, new Date(now))} · KW {kw}
-          </p>
-          <p className="truncate text-xs text-neutral-500">{weekRangeLabel(logStart)}</p>
+    <section
+      aria-label="Sessions"
+      className="card overflow-hidden pb-2 lg:grid lg:grid-cols-[minmax(0,29.5rem)_minmax(0,1fr)] lg:pb-0 xl:grid-cols-[minmax(0,37rem)_minmax(0,1fr)]"
+    >
+      {/* The week in numbers; on a wide screen a column of its own beside the
+          sessions — as wide as the timer's dial column above, so the two
+          cards share one line down the middle. */}
+      <div className="lg:border-r-[0.5px] lg:border-neutral-800 lg:pb-5">
+        <div className="flex items-center gap-1 px-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setLogWeek(toDateKey(addDays(logStart, -7)))}
+            className="icon-btn"
+            aria-label="Previous week"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <div className="min-w-0 flex-1 text-center">
+            <p className="truncate text-sm font-semibold text-neutral-50">
+              {relativeWeekLabel(logStart, new Date(now))} · KW {kw}
+            </p>
+            <p className="truncate text-xs text-neutral-500">{weekRangeLabel(logStart)}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLogWeek(toDateKey(addDays(logStart, 7)))}
+            disabled={logWeek >= currentWeek}
+            className="icon-btn disabled:opacity-30"
+            aria-label="Next week"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setLogWeek(toDateKey(addDays(logStart, 7)))}
-          disabled={logWeek >= currentWeek}
-          className="icon-btn disabled:opacity-30"
-          aria-label="Next week"
-        >
-          <ChevronRight className="h-5 w-5" />
-        </button>
+
+        <div className="px-4 pt-3">
+          <div className="flex items-baseline justify-between gap-3">
+            <p className="text-2xl font-semibold tracking-tight text-neutral-50">
+              {formatFocus(logSeconds)}
+            </p>
+            <p className="shrink-0 text-sm text-neutral-400">
+              {plural(logPicks, "pick")}
+              {logSeconds >= GOAL_SECONDS ? " · goal reached" : ""}
+            </p>
+          </div>
+          <FocusWeeks weeks={chartWeeks} selected={logWeek} onSelect={setLogWeek} />
+        </div>
       </div>
 
-      <div className="px-4 pt-3">
-        <div className="flex items-baseline justify-between gap-3">
-          <p className="text-2xl font-semibold tracking-tight text-neutral-50">
-            {formatFocus(logSeconds)}
-          </p>
-          <p className="shrink-0 text-sm text-neutral-400">
-            {plural(logPicks, "pick")}
-            {logSeconds >= GOAL_SECONDS ? " · goal reached" : ""}
-          </p>
-        </div>
-        <FocusWeeks weeks={chartWeeks} selected={logWeek} onSelect={setLogWeek} />
-      </div>
-
-      <div className="mt-4 border-t border-neutral-800">
+      <div className="mt-4 min-w-0 border-t border-neutral-800 lg:mt-0 lg:border-t-0 lg:pb-3">
         {days.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
+          <div className="flex flex-col items-center gap-3 px-4 py-8 text-center lg:h-full lg:justify-center">
             <p className="text-sm text-neutral-500">No focus logged in KW {kw}.</p>
             <button type="button" onClick={() => setSheet({})} className="btn-plain px-3.5">
               <Plus className="h-4 w-4" />
@@ -725,11 +738,11 @@ export default function FocusView({
         }
       />
 
-      {/* One column on a phone; on a wide screen the timer takes the stage
-          and its log runs beside it. */}
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start lg:gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
-        <div className="min-w-0 lg:sticky lg:top-6">{hero}</div>
-        <div className="min-w-0">{log}</div>
+      {/* The timer, then its log — stacked at every width; on a wide screen
+          each card lays itself out in two columns instead. */}
+      <div className="mt-4 flex flex-col gap-4 lg:gap-5">
+        {hero}
+        {log}
       </div>
 
       {sheet && (
@@ -834,7 +847,7 @@ function RoundButton({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`flex h-[5.25rem] w-[5.25rem] shrink-0 items-center justify-center rounded-full text-[0.9375rem] font-semibold lg:h-24 lg:w-24 lg:text-base ring-[3px] ring-offset-[3px] ring-offset-neutral-900 transition-[opacity,transform] duration-150 active:scale-95 disabled:opacity-40 disabled:active:scale-100 ${
+      className={`flex h-[5.25rem] w-[5.25rem] shrink-0 items-center justify-center rounded-full text-[0.9375rem] font-semibold lg:h-28 lg:w-28 lg:text-lg ring-[3px] ring-offset-[3px] ring-offset-neutral-900 transition-[opacity,transform] duration-150 active:scale-95 disabled:opacity-40 disabled:active:scale-100 ${
         color ? "" : "bg-neutral-800 text-neutral-100 ring-neutral-800"
       }`}
       style={
