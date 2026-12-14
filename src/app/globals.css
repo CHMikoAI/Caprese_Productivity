@@ -91,6 +91,8 @@
   --animate-confetti: confetti 0.9s ease-out both;
   --animate-shine: shine 2.4s linear infinite;
   --animate-count-pulse: count-pulse 0.5s ease-out;
+  --animate-sweep: sweep 60s linear infinite;
+  --animate-breathe: breathe 5s ease-in-out infinite;
   --animate-sheet-up: sheet-up 0.32s cubic-bezier(0.32, 0.72, 0, 1) both;
   /* Sheets: slide all the way up from the screen edge on phones, a small
      lift-and-fade for the centred dialog on desktop. `-out` plays on dismiss. */
@@ -233,6 +235,22 @@
     }
     100% {
       transform: scale(1);
+    }
+  }
+  /* The focus timer's second hand: once round the dial per minute. */
+  @keyframes sweep {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  /* The light behind the running timer, slowly brightening and fading. */
+  @keyframes breathe {
+    0%,
+    100% {
+      opacity: 0.13;
+    }
+    50% {
+      opacity: 0.26;
     }
   }
 }
