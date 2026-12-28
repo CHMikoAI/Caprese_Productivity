@@ -94,7 +94,7 @@ const MONTHS_LONG = [
 
 export const WEEKDAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-const WEEKDAYS_LONG = [
+export const WEEKDAYS_LONG = [
   "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
 ];
 
@@ -172,6 +172,25 @@ export function relativeWeekLabel(weekStart: Date, now: Date = new Date()): stri
   if (diff === 1) return "Next week";
   if (diff === -1) return "Last week";
   return diff > 0 ? `In ${diff} weeks` : `${-diff} weeks ago`;
+}
+
+/**
+ * A day as short as it can be without getting ambiguous: "Today", "Tomorrow",
+ * a weekday up to the end of next week, then "Tue 22.12." (with the year once
+ * it is another one). Past days always carry their date.
+ */
+export function relativeDayLabel(d: Date, now: Date): string {
+  const today = startOfDay(now);
+  const diff = Math.round((startOfDay(d).getTime() - today.getTime()) / DAY_MS);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Tomorrow";
+  if (diff === -1) return "Yesterday";
+  const weekday = WEEKDAYS_SHORT[(d.getDay() + 6) % 7];
+  if (diff > 0 && d.getTime() < addDays(startOfWeek(now), 14).getTime()) return weekday;
+  if (d.getFullYear() !== today.getFullYear()) {
+    return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
+  }
+  return `${weekday} ${d.getDate()}.${d.getMonth() + 1}.`;
 }
 
 /** e.g. "16 Nov". */

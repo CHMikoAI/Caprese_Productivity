@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronLeft, ChevronRight, ListChecks, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, ListChecks, Plus, Repeat } from "lucide-react";
 import {
   closeWeek,
   createEntry,
@@ -35,8 +35,11 @@ import type {
   Entry,
   EntryStatus,
   JournalEntry,
+  Recurrence,
   WeekReview,
 } from "@/lib/types";
+import RecurringDialogs from "@/components/recurring/RecurringDialogs";
+import { useRecurring } from "@/components/recurring/useRecurring";
 import RewardToast, { useRewardToast } from "@/components/RewardToast";
 import Toast, { useToast } from "@/components/Toast";
 import EntryModal, {
@@ -54,6 +57,7 @@ import { useSwipePager } from "./useSwipePager";
 import { blockPalette, goalFrame } from "@/lib/colorContrast";
 import { groupEntriesByDay } from "@/lib/entriesByDay";
 import { isFinished } from "@/lib/entryStatus";
+import { isOccurrence, withOccurrences } from "@/lib/recurrence";
 import { useShortcuts } from "@/lib/useShortcuts";
 
 const SLOT_PX = 22;
@@ -207,12 +211,15 @@ function layoutColumns(items: PositionedEntry[]) {
 
 export default function WeekCalendar({
   initialEntries,
+  initialRecurrences,
   categories,
   journalEntries,
   initialReviews,
   focusSessions,
 }: {
   initialEntries: Entry[];
+  /** The recurring series; their occurrences are worked out for what is in view. */
+  initialRecurrences: Recurrence[];
   categories: Category[];
   journalEntries: JournalEntry[];
   /** The weeks that have been closed (see the week plan). */
@@ -251,6 +258,13 @@ export default function WeekCalendar({
     }
   });
   const [modal, setModal] = useState<ModalState | null>(null);
+  const recurring = useRecurring({
+    initial: initialRecurrences,
+    entries,
+    setEntries,
+    showToast,
+    showReward,
+  });
   const [drag, setDrag] = useState<DragState | null>(null);
   const [createDrag, setCreateDrag] = useState<{
     day: number;
@@ -503,12 +517,30 @@ export default function WeekCalendar({
     [journalEntries],
   );
 
+  // The stretch that is drawn, with room to spare on either side: three months
+  // for the phone's month pager, else the weeks around the one in view.
+  const drawnFrom = toDateKey(
+    view === "month"
+      ? startOfWeek(addMonths(startOfMonth(anchor), -1))
+      : addDays(startOfWeek(anchor), -7),
+  );
+  const drawnTo = toDateKey(
+    view === "month"
+      ? addDays(addMonths(startOfMonth(anchor), 2), 14)
+      : addDays(startOfWeek(anchor), 20),
+  );
+  /** The entries, and every occurrence of a series in that stretch. */
+  const shownEntries = useMemo(
+    () => withOccurrences(entries, recurring.series, drawnFrom, drawnTo),
+    [entries, recurring.series, drawnFrom, drawnTo],
+  );
+
   // Everything that shows on the grid: has a date and isn't a todo (todos are
   // reminders, never placed on the calendar). All-day entries live in the
   // all-day band, timed ones in the day columns.
   const timedEntries = useMemo(
-    () => entries.filter((e) => e.start_at && e.type !== "todo"),
-    [entries],
+    () => shownEntries.filter((e) => e.start_at && e.type !== "todo"),
+    [shownEntries],
   );
 
   /** Dated entries per day, for the phone's month grid and its day list. */
@@ -704,13 +736,7 @@ export default function WeekCalendar({
     if (!d.moved) {
       // A plain click on the body opens the editor; a click on a resize grip
       // (no drag) does nothing.
-      if (d.mode === "move") {
-        setModal({
-          mode: "edit",
-          entryId: d.entry.id,
-          initial: editInitial(d.entry),
-        });
-      }
+      if (d.mode === "move") openEntry(d.entry);
       return;
     }
     const state = dragStateRef.current;
@@ -720,6 +746,10 @@ export default function WeekCalendar({
 
     const newStart = addMinutes(days[state.day], state.startMin);
     const newEnd = addMinutes(newStart, state.durationMin);
+    if (isOccurrence(d.entry)) {
+      recurring.move(d.entry, newStart, newEnd, false);
+      return;
+    }
     const prev = entries;
     setEntries((list) =>
       list.map((ev) =>
@@ -747,6 +777,15 @@ export default function WeekCalendar({
     dragRef.current = null;
     dragStateRef.current = null;
     setDrag(null);
+  }
+
+  /** Open an entry: its dialog — or, for one of a series, what can be done to it. */
+  function openEntry(entry: Entry) {
+    if (isOccurrence(entry)) {
+      recurring.open({ kind: "occurrence", entry });
+      return;
+    }
+    setModal({ mode: "edit", entryId: entry.id, initial: editInitial(entry) });
   }
 
   // ----- create -----
@@ -1028,6 +1067,10 @@ export default function WeekCalendar({
 
   /** Tick an entry off on the plan — or bring a resolved one back. */
   function toggleEntry(entry: Entry) {
+    if (isOccurrence(entry)) {
+      recurring.toggle(entry);
+      return;
+    }
     const next: EntryStatus =
       entry.status !== "active"
         ? "active"
@@ -1144,7 +1187,7 @@ export default function WeekCalendar({
       variant={variant}
       weekStart={planWeekStart}
       now={now}
-      entries={entries}
+      entries={shownEntries}
       categoryById={categoryById}
       review={planReview}
       reviewBusy={reviewBusy}
@@ -1153,14 +1196,13 @@ export default function WeekCalendar({
       onPrevWeek={() => setAnchor((a) => addDays(a, -7))}
       onNextWeek={() => setAnchor((a) => addDays(a, 7))}
       onClosePanel={variant === "panel" ? () => setPlanOpen(false) : undefined}
-      onOpenEntry={(entry) =>
-        setModal({ mode: "edit", entryId: entry.id, initial: editInitial(entry) })
-      }
+      onOpenEntry={openEntry}
       onOpenDay={(day) => {
         setAnchor(startOfDay(day));
         setView("day");
       }}
       onToggle={toggleEntry}
+      onSkip={recurring.skip}
       onMoveTodos={moveTodos}
       onAddTodo={addPlanTodo}
       onCloseWeek={closePlanWeek}
@@ -1310,11 +1352,7 @@ export default function WeekCalendar({
         key={bar.entry.id}
         onClick={() => {
           if (dayPager.isPagingTouch()) return;
-          setModal({
-            mode: "edit",
-            entryId: bar.entry.id,
-            initial: editInitial(bar.entry),
-          });
+          openEntry(bar.entry);
         }}
         className={`absolute flex cursor-pointer items-center overflow-hidden rounded-md border px-2 text-[11px] leading-none transition-[filter] hover:brightness-110 ${past ? "opacity-60" : ""}`}
         style={{
@@ -1336,6 +1374,13 @@ export default function WeekCalendar({
         }}
       >
         <span className="truncate font-medium">{bar.entry.title}</span>
+        {isOccurrence(bar.entry) && (
+          <Repeat
+            className="ml-auto h-2.5 w-2.5 shrink-0"
+            style={{ color: pal.sub }}
+            aria-label="Repeats"
+          />
+        )}
       </div>
     );
   });
@@ -1449,9 +1494,7 @@ export default function WeekCalendar({
         setAnchor(startOfDay(day));
         setView("day");
       }}
-      onSelectEntry={(entry) =>
-        setModal({ mode: "edit", entryId: entry.id, initial: editInitial(entry) })
-      }
+      onSelectEntry={openEntry}
     />
   );
 
@@ -1605,9 +1648,7 @@ export default function WeekCalendar({
                   entries={monthEntriesByDay.get(toDateKey(monthDay)) ?? []}
                   categoryById={categoryById}
                   journal={journalByDate.get(toDateKey(monthDay))}
-                  onOpenEntry={(entry) =>
-                    setModal({ mode: "edit", entryId: entry.id, initial: editInitial(entry) })
-                  }
+                  onOpenEntry={openEntry}
                   onOpenDay={() => {
                     setAnchor(monthDay);
                     setView("day");
@@ -1770,6 +1811,8 @@ export default function WeekCalendar({
           onClose={() => setModal(null)}
         />
       )}
+
+      <RecurringDialogs recurring={recurring} categories={categories} />
 
       <Toast message={toast} onDismiss={dismissToast} />
       <RewardToast reward={reward} />

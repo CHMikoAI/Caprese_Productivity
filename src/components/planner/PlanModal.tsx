@@ -31,13 +31,16 @@ const labelClass = "flex flex-col gap-1.5 text-xs font-medium text-neutral-500";
  */
 export default function PlanModal({
   entry,
+  title = "Plan",
   onSchedule,
   onUnschedule,
   onClose,
 }: {
   entry: Entry;
+  title?: string;
   onSchedule: (start: Date, end: Date, allDay: boolean) => void;
-  onUnschedule: () => void;
+  /** Take the date away. Left out, that is no choice (one of a series). */
+  onUnschedule?: () => void;
   onClose: () => void;
 }) {
   const startAt = entry.start_at ? new Date(entry.start_at) : null;
@@ -90,13 +93,13 @@ export default function PlanModal({
 
   return (
     <Sheet
-      title="Plan"
+      title={title}
       icon={<CalendarClock className="h-5 w-5 shrink-0 text-neutral-400" />}
       onClose={onClose}
       onSubmit={submit}
       footer={
         <>
-          {(entry.start_at || entry.plan_week) && (
+          {onUnschedule && (entry.start_at || entry.plan_week) && (
             <button
               type="button"
               onClick={onUnschedule}

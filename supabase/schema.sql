@@ -47,6 +47,64 @@ create index if not exists entries_type_idx on entries (type);
 create index if not exists entries_plan_week_idx on entries (plan_week)
   where plan_week is not null;
 
+-- Recurring tasks and events (managed in the Planner's "Recurring" tab). A
+-- series is one row: the rule, not its occurrences. The app works those out in
+-- the viewer's time zone (src/lib/recurrence.ts) and stores one in `entries`
+-- only once it differs from the rule — done, moved or skipped — with
+-- recurrence_id and occurrence_date (the date the rule gives for it) as key.
+--  * weekdays     -> weekly only, 1 = Monday … 7 = Sunday. Empty = any day of
+--                    the week: a task on that week's plan (occurrence_date is
+--                    the Monday), never at a time.
+--  * start_date   -> the first day it can fall on. Sets the beat of `every`
+--                    and, for monthly / yearly, the day it falls on (the last
+--                    of the month when that is too short).
+--  * start_min    -> minutes since midnight, local time. null = all day.
+--  * rule_from,
+--    history      -> a changed rule counts from rule_from on; the ones before
+--                    it are kept with the days they applied to, so changing a
+--                    series never rewrites the past.
+--  * deleted_at   -> deleted series are only hidden: finished tasks keep their
+--                    row, and an Undo brings everything back.
+create table if not exists recurrences (
+  id uuid primary key default gen_random_uuid(),
+  type text not null check (type in ('task', 'event')),
+  title text not null,
+  category_id uuid references categories(id) on delete set null,
+  description text,           -- rich text stored as sanitized HTML
+  freq text not null check (freq in ('daily', 'weekly', 'monthly', 'yearly')),
+  every int not null default 1 check (every between 1 and 99),
+  weekdays smallint[] not null default '{}',
+  start_date date not null,
+  end_date date,              -- the last day it can fall on; null = no end
+  start_min int check (start_min between 0 and 1439),
+  duration_min int check (duration_min between 1 and 1440),
+  rule_from date,
+  history jsonb not null default '[]'::jsonb,
+  deleted_at timestamptz,
+  created_at timestamptz not null default now(),
+  constraint recurrences_weekdays_weekly
+    check (
+      weekdays <@ '{1,2,3,4,5,6,7}'::smallint[]
+      and (freq = 'weekly' or cardinality(weekdays) = 0)
+    ),
+  constraint recurrences_event_has_day
+    check (type <> 'event' or freq <> 'weekly' or cardinality(weekdays) > 0),
+  constraint recurrences_time_complete
+    check ((start_min is null) = (duration_min is null)),
+  constraint recurrences_any_day_untimed
+    check (freq <> 'weekly' or cardinality(weekdays) > 0 or start_min is null)
+);
+
+alter table entries add column if not exists recurrence_id uuid
+  references recurrences(id) on delete set null;
+alter table entries add column if not exists occurrence_date date;
+alter table entries drop constraint if exists entries_occurrence_has_date;
+alter table entries add constraint entries_occurrence_has_date
+  check (recurrence_id is null or occurrence_date is not null);
+-- One row per occurrence, whichever device touches it first.
+create unique index if not exists entries_occurrence_key
+  on entries (recurrence_id, occurrence_date);
+
 -- Week plan: a week is reviewed at its end and closed as a good one or not
 -- (week_start is that week's Monday). No row = still open. A good week pays
 -- picks once ('week_review' in reward_grants, keyed by the week).
@@ -315,6 +373,7 @@ $$;
 -- public anon/publishable keys cannot read or write anything.
 alter table categories enable row level security;
 alter table entries enable row level security;
+alter table recurrences enable row level security;
 alter table journal_entries enable row level security;
 alter table thoughts enable row level security;
 alter table partner_goals enable row level security;

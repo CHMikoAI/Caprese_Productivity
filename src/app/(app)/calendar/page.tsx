@@ -4,21 +4,30 @@ import SetupBanner from "@/components/SetupBanner";
 import { CalendarSkeleton } from "@/components/Skeleton";
 import { FOCUS_TIMING_COLUMNS, type FocusTiming } from "@/lib/focus";
 import { getSupabase } from "@/lib/supabase";
-import type { Category, Entry, JournalEntry, WeekReview } from "@/lib/types";
+import type {
+  Category,
+  Entry,
+  JournalEntry,
+  Recurrence,
+  WeekReview,
+} from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 export default async function CalendarPage() {
   const sb = getSupabase();
   let entries: Entry[] = [];
+  let recurrences: Recurrence[] = [];
   let categories: Category[] = [];
   let journalEntries: JournalEntry[] = [];
   let reviews: WeekReview[] = [];
   let focusSessions: FocusTiming[] = [];
 
   if (sb) {
-    const [e, c, j, w, f] = await Promise.all([
+    const [e, r, c, j, w, f] = await Promise.all([
       sb.from("entries").select("*"),
+      // A missing table (before the migration) is no recurring series.
+      sb.from("recurrences").select("*").is("deleted_at", null).order("created_at"),
       sb.from("categories").select("*").order("name"),
       sb.from("journal_entries").select("*"),
       sb.from("week_reviews").select("*"),
@@ -30,6 +39,7 @@ export default async function CalendarPage() {
         .limit(5000),
     ]);
     entries = e.data ?? [];
+    recurrences = r.data ?? [];
     categories = c.data ?? [];
     journalEntries = j.data ?? [];
     reviews = w.data ?? [];
@@ -42,6 +52,7 @@ export default async function CalendarPage() {
       <ClientOnly fallback={<CalendarSkeleton />}>
         <WeekCalendar
           initialEntries={entries}
+          initialRecurrences={recurrences}
           categories={categories}
           journalEntries={journalEntries}
           initialReviews={reviews}

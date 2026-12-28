@@ -2,18 +2,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Archive,
   Ban,
   CalendarClock,
   CalendarDays,
   CalendarRange,
-  Check,
   ChevronRight,
   ChevronsRight,
   CircleAlert,
-  Ellipsis,
   FolderCog,
   Hourglass,
   Inbox,
@@ -22,7 +20,6 @@ import {
   RotateCcw,
   Search,
   Trash2,
-  Trophy,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -43,6 +40,16 @@ import {
 } from "@/components/calendar/entryModalInitial";
 import PageHeader from "@/components/PageHeader";
 import PlanModal from "@/components/planner/PlanModal";
+import {
+  ActionSheet,
+  CheckButton,
+  Row,
+  TypeGlyph,
+  type RowAction,
+} from "@/components/planner/PlannerRow";
+import RecurringList from "@/components/planner/RecurringList";
+import RecurringDialogs from "@/components/recurring/RecurringDialogs";
+import { useRecurring } from "@/components/recurring/useRecurring";
 import ProjectsModal from "@/components/tasks/ProjectsModal";
 import RewardToast, { useRewardToast } from "@/components/RewardToast";
 import Section from "@/components/Section";
@@ -56,17 +63,21 @@ import {
   isoWeek,
   isSameDay,
   nextHalfHour,
-  startOfDay,
+  relativeDayLabel,
   startOfWeek,
   toDateKey,
-  WEEKDAYS_SHORT,
   weekRangeLabel,
 } from "@/lib/dates";
-import { ENTRY_TYPE_ICON } from "@/lib/entryIcons";
 import { isResolved, phaseOf, STATUS_LABEL } from "@/lib/entryStatus";
+import { isOccurrence, seriesStatus } from "@/lib/recurrence";
 import { scrollAppToTop } from "@/lib/scroll";
 import { useShortcuts } from "@/lib/useShortcuts";
-import { type Category, type Entry, type EntryStatus } from "@/lib/types";
+import {
+  type Category,
+  type Entry,
+  type EntryStatus,
+  type Recurrence,
+} from "@/lib/types";
 
 type ModalState = { mode: "create" } | { mode: "edit"; entry: Entry };
 type TypeFilter = "all" | "task" | "todo" | "goal";
@@ -77,6 +88,10 @@ const TYPE_FILTERS: { key: TypeFilter; label: string }[] = [
   { key: "todo", label: "To-dos" },
   { key: "goal", label: "Goals" },
 ];
+
+/** The planner's tabs: the plan itself, and what comes back on its own. */
+type Tab = "planned" | "recurring";
+const TAB_PARAM = "tab";
 
 /**
  * The planner is one list that runs by time: what is late, this week, next
@@ -104,15 +119,11 @@ const SECTION_LABEL: Record<SectionKey, string> = {
   archive: "Archive",
 };
 
-/** What an entry without a project is drawn in — the same grey as on the calendar. */
-const NO_PROJECT_COLOR = "#6B7280";
-
 const SECTIONS_STORAGE_KEY = "caprese_planner_sections_v1";
 /** Folded until opened; after that every section stays the way it was left. */
 const DEFAULT_COLLAPSED: SectionKey[] = ["archive"];
 /** The archive lists this many before it offers the rest. */
 const ARCHIVE_PREVIEW = 20;
-const DAY_MS = 86_400_000;
 
 /** What the toast says once an entry has been resolved (or brought back). */
 const STATUS_TOAST: Record<EntryStatus, string> = {
@@ -143,24 +154,6 @@ function kwLabel(key: string): string {
   return `KW ${isoWeek(fromDateKey(key))}`;
 }
 
-/**
- * A day as short as it can be without getting ambiguous: "Today", "Tomorrow",
- * a weekday up to the end of next week, then "Tue 22.12." (with the year once
- * it is another one). Past days always carry their date.
- */
-function dayLabel(d: Date, today: Date, laterStart: Date): string {
-  const diff = Math.round((startOfDay(d).getTime() - today.getTime()) / DAY_MS);
-  if (diff === 0) return "Today";
-  if (diff === 1) return "Tomorrow";
-  if (diff === -1) return "Yesterday";
-  const weekday = WEEKDAYS_SHORT[(d.getDay() + 6) % 7];
-  if (diff > 0 && d.getTime() < laterStart.getTime()) return weekday;
-  if (d.getFullYear() !== today.getFullYear()) {
-    return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
-  }
-  return `${weekday} ${d.getDate()}.${d.getMonth() + 1}.`;
-}
-
 /** When a dated entry is due — or how long it still runs once it has begun. */
 function whenLabel(entry: Entry, now: Date, day: (d: Date) => string): string {
   const start = new Date(entry.start_at!);
@@ -188,13 +181,12 @@ function groupEntries(
   withEvents: boolean,
 ): Groups {
   const nowMs = now.getTime();
-  const today = startOfDay(now);
   const weekStart = startOfWeek(now);
   const nextStart = addDays(weekStart, 7);
   const laterStart = addDays(weekStart, 14);
   const thisKey = toDateKey(weekStart);
   const nextKey = toDateKey(nextStart);
-  const day = (d: Date) => dayLabel(d, today, laterStart);
+  const day = (d: Date) => relativeDayLabel(d, now);
   const g: Groups = {
     overdue: [],
     week: [],
@@ -311,19 +303,6 @@ function groupEntries(
   return g;
 }
 
-/** An action on a row: an icon on desktop, a line in the ⋯ menu on a phone. */
-type RowAction = {
-  key: string;
-  icon: LucideIcon;
-  label: string;
-  /** The tooltip, when the label alone says too little. */
-  hint?: string;
-  run: () => void;
-  /** Only in the ⋯ menu — never an icon on the row (Delete). */
-  menuOnly?: boolean;
-  destructive?: boolean;
-};
-
 /** A line of the sidebar's overview: a section, how much is in it. */
 type NavItem = {
   key: SectionKey;
@@ -355,11 +334,13 @@ function readCollapsed(): Set<SectionKey> {
 
 export default function PlannerView({
   initialEntries,
+  initialRecurrences,
   initialCategories,
   archivedPartnerGoals = 0,
   archivedJournalEntries = 0,
 }: {
   initialEntries: Entry[];
+  initialRecurrences: Recurrence[];
   initialCategories: Category[];
   /** Goals on the archived Partner track — the archive links to them. */
   archivedPartnerGoals?: number;
@@ -377,6 +358,25 @@ export default function PlannerView({
   const [menu, setMenu] = useState<{ entry: Entry; section: SectionKey } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const recurring = useRecurring({
+    initial: initialRecurrences,
+    entries,
+    setEntries,
+    showToast,
+    showReward,
+  });
+  // The tab lives in the address, so a reload (or a way back) keeps it.
+  const tab: Tab =
+    useSearchParams().get(TAB_PARAM) === "recurring" ? "recurring" : "planned";
+  const onRecurring = tab === "recurring";
+  function switchTab(next: Tab) {
+    window.history.replaceState(
+      null,
+      "",
+      next === "recurring" ? `?${TAB_PARAM}=recurring` : window.location.pathname,
+    );
+    scrollAppToTop();
+  }
   const [archiveAll, setArchiveAll] = useState(false);
   const [now, setNow] = useState(() => new Date());
 
@@ -414,9 +414,16 @@ export default function PlannerView({
     requestAnimationFrame(() => searchRef.current?.focus());
   }
 
+  function openNew() {
+    if (onRecurring) {
+      recurring.open({ kind: "create", categoryId: activeProject?.id ?? null });
+    } else setModal({ mode: "create" });
+  }
+
   useShortcuts({
-    n: () => setModal({ mode: "create" }),
+    n: openNew,
     q: () => {
+      if (onRecurring) return;
       // A to-do for this week: make sure its row is there and open, then
       // focus it on the next frame (it may have just mounted).
       if (typeFilter === "task" || typeFilter === "goal") setTypeFilter("all");
@@ -461,6 +468,8 @@ export default function PlannerView({
 
   const groups = useMemo(() => {
     const show = (e: Entry) => {
+      // One of a series is looked after in the other tab.
+      if (isOccurrence(e)) return false;
       if (query && !e.title.toLowerCase().includes(query)) return false;
       if (activeProject && e.category_id !== activeProject.id) return false;
       if (e.type === "event") return typeFilter === "all";
@@ -469,6 +478,22 @@ export default function PlannerView({
     return groupEntries(entries, now, show, showEvents && typeFilter === "all");
   }, [entries, now, query, activeProject, typeFilter, showEvents]);
 
+  const seriesItems = useMemo(
+    () =>
+      recurring.series.map((series) => ({
+        series,
+        status: seriesStatus(series, entries, now),
+      })),
+    [recurring.series, entries, now],
+  );
+  const shownSeries = seriesItems.filter(
+    ({ series }) =>
+      (!query || series.title.toLowerCase().includes(query)) &&
+      (!activeProject || series.category_id === activeProject.id),
+  );
+  /** Recurring tasks waiting to be ticked off — the number on the tab. */
+  const dueCount = seriesItems.filter(({ status }) => status.due?.status === "active").length;
+
   const weekStart = startOfWeek(now);
   const nextStart = addDays(weekStart, 7);
   const thisKey = toDateKey(weekStart);
@@ -476,16 +501,23 @@ export default function PlannerView({
   const thisKw = isoWeek(weekStart);
   const nextKw = isoWeek(nextStart);
 
-  // Open items per project for the sidebar: the kind filter counts, search not.
+  // Open items (or series) per project for the sidebar: the kind filter counts,
+  // search not.
   const projectCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    if (onRecurring) {
+      for (const { category_id } of recurring.series) {
+        if (category_id) counts.set(category_id, (counts.get(category_id) ?? 0) + 1);
+      }
+      return counts;
+    }
     for (const e of entries) {
-      if (e.type === "event" || isResolved(e.status) || !e.category_id) continue;
+      if (isOccurrence(e) || e.type === "event" || isResolved(e.status) || !e.category_id) continue;
       if (typeFilter !== "all" && e.type !== typeFilter) continue;
       counts.set(e.category_id, (counts.get(e.category_id) ?? 0) + 1);
     }
     return counts;
-  }, [entries, typeFilter]);
+  }, [entries, typeFilter, onRecurring, recurring.series]);
 
   // The section at the top of the list, so the sidebar can mark where you are.
   // A jump from the sidebar keeps its section marked until you scroll (or
@@ -543,7 +575,7 @@ export default function PlannerView({
       window.removeEventListener("keydown", release);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [groups, collapsed]);
+  }, [groups, collapsed, onRecurring]);
 
   /** Sidebar: open the section if it is folded and bring it to the top. */
   function jumpTo(key: SectionKey) {
@@ -979,10 +1011,11 @@ export default function PlannerView({
     );
   }
 
+  // The recurring tab is short and sorted by kind: only the project filters it.
+  const kindFilter = onRecurring ? "all" : typeFilter;
+  const eventsShown = !onRecurring && showEvents && typeFilter === "all";
   const filterCount =
-    (typeFilter !== "all" ? 1 : 0) +
-    (activeProject ? 1 : 0) +
-    (showEvents && typeFilter === "all" ? 1 : 0);
+    (kindFilter !== "all" ? 1 : 0) + (activeProject ? 1 : 0) + (eventsShown ? 1 : 0);
   const filtering = Boolean(query) || filterCount > 0;
   const nothingShown =
     groups.overdue.length +
@@ -1028,8 +1061,8 @@ export default function PlannerView({
 
   const newButton = (
     <button
-      onClick={() => setModal({ mode: "create" })}
-      title="New entry (N)"
+      onClick={openNew}
+      title={onRecurring ? "New recurring task or event (N)" : "New entry (N)"}
       className="btn-primary px-3.5 sm:py-1.5"
     >
       <Plus className="h-4 w-4" strokeWidth={2.5} />
@@ -1056,6 +1089,7 @@ export default function PlannerView({
           showEvents={showEvents}
           onShowEvents={setShowEvents}
           onManageProjects={() => setProjectsOpen(true)}
+          projectsOnly={onRecurring}
         />
         <div className="min-w-0">
           <PageHeader
@@ -1063,6 +1097,7 @@ export default function PlannerView({
             meta={
               // The Overdue section says it too; on a phone the title row only
               // has room for the actions.
+              !onRecurring &&
               groups.overdue.length > 0 && (
                 <span className="hidden sm:inline lg:hidden">{groups.overdue.length} overdue</span>
               )
@@ -1095,6 +1130,29 @@ export default function PlannerView({
             }
             compactActions={newButton}
           />
+
+          <div
+            className="segmented mt-4 flex w-full sm:inline-flex sm:w-auto"
+            role="group"
+            aria-label="View"
+          >
+            {(["planned", "recurring"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => switchTab(key)}
+                aria-pressed={tab === key}
+                className="flex flex-1 items-center justify-center gap-1.5 sm:flex-none sm:px-4"
+              >
+                {key === "planned" ? "Planned" : "Recurring"}
+                {key === "recurring" && dueCount > 0 && (
+                  <span className="text-xs tabular-nums opacity-60" title="To tick off">
+                    {dueCount}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
 
           {/* search: opens on demand and gets out of the way when empty */}
           {(searchOpen || search) && (
@@ -1137,9 +1195,9 @@ export default function PlannerView({
           {/* the filters that are on, each one tap away from off */}
           {filterCount > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5 lg:hidden" aria-label="Active filters">
-              {typeFilter !== "all" && (
+              {kindFilter !== "all" && (
                 <FilterChip
-                  label={TYPE_FILTERS.find((f) => f.key === typeFilter)?.label ?? ""}
+                  label={TYPE_FILTERS.find((f) => f.key === kindFilter)?.label ?? ""}
                   onClear={() => setTypeFilter("all")}
                 />
               )}
@@ -1149,13 +1207,23 @@ export default function PlannerView({
                   onClear={() => setProjectFilter("all")}
                 />
               )}
-              {showEvents && typeFilter === "all" && (
+              {eventsShown && (
                 <FilterChip label="With events" onClear={() => setShowEvents(false)} />
               )}
             </div>
           )}
 
-          {filtering && nothingShown ? (
+          {onRecurring ? (
+            <RecurringList
+              recurring={recurring}
+              items={shownSeries}
+              categoryById={categoryById}
+              now={now}
+              filtering={filtering}
+              onNew={openNew}
+              onClearFilters={clearFilters}
+            />
+          ) : filtering && nothingShown ? (
             <div className="card mt-6 flex flex-col items-center gap-3 px-4 py-8 text-center">
               <p className="text-sm text-neutral-400">No matches.</p>
               <button onClick={clearFilters} className="btn-plain px-3.5 py-2 text-xs">
@@ -1302,6 +1370,7 @@ export default function PlannerView({
           showEvents={showEvents}
           onShowEvents={setShowEvents}
           categories={categories}
+          projectsOnly={onRecurring}
           onManageProjects={() => {
             setFilterOpen(false);
             setProjectsOpen(true);
@@ -1314,211 +1383,19 @@ export default function PlannerView({
         <ProjectsModal
           categories={categories}
           setCategories={setCategories}
-          tasks={entries.filter((e) => e.status === "active" && e.type !== "event")}
+          tasks={entries.filter(
+            (e) => e.status === "active" && e.type !== "event" && !isOccurrence(e),
+          )}
           onError={showToast}
           onClose={() => setProjectsOpen(false)}
         />
       )}
 
+      <RecurringDialogs recurring={recurring} categories={categories} />
+
       <Toast message={toast} onDismiss={dismissToast} />
       <RewardToast reward={reward} />
     </div>
-  );
-}
-
-/**
- * The round (task), square (to-do) or trophy (goal) mark that resolves an entry
- * in one tap — the shape says what kind of thing it is. A full 44px target
- * around a quiet ring; a to-do gets a smaller square box and, under a mouse, a
- * slightly lower line — a checklist item next to the blocks.
- */
-function CheckButton({
-  entry,
-  disabled,
-  onClick,
-}: {
-  entry: Entry;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  const isGoal = entry.type === "goal";
-  const isTodo = entry.type === "todo";
-  const label = isGoal ? "Mark achieved" : "Mark done";
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={`${label}: ${entry.title}`}
-      title={label}
-      className={`group/check flex h-11 w-11 shrink-0 items-center justify-center disabled:opacity-40 ${
-        isTodo ? "pointer-fine:h-10" : ""
-      }`}
-    >
-      <span
-        className={`flex items-center justify-center border-[1.5px] border-neutral-600 text-transparent transition-colors group-hover/check:border-accent-bright group-hover/check:text-accent-bright group-active/check:border-accent group-active/check:bg-accent group-active/check:text-white ${
-          isTodo ? "h-5 w-5 rounded-[5px]" : "h-[22px] w-[22px] rounded-full"
-        }`}
-      >
-        {isGoal ? (
-          <Trophy className="h-3 w-3 text-neutral-500 transition-colors group-hover/check:text-accent-bright group-active/check:text-white" />
-        ) : (
-          <Check className={isTodo ? "h-3 w-3" : "h-3.5 w-3.5"} strokeWidth={3} />
-        )}
-      </span>
-    </button>
-  );
-}
-
-/** The entry's type icon, parked where the check sits on rows that have one. */
-function TypeGlyph({ entry }: { entry: Entry }) {
-  const Icon = ENTRY_TYPE_ICON[entry.type];
-  return (
-    <span className="flex h-11 w-11 shrink-0 items-center justify-center text-neutral-500">
-      <Icon className="h-4 w-4" aria-label={entry.type} />
-    </span>
-  );
-}
-
-/**
- * One line of a section: the check, the title, its project and when it is
- * due. Tasks, goals and events are blocks on the calendar, so they carry their
- * project's colour down the left edge, as their block does there; to-dos never
- * go on the grid and stay plain checklist lines.
- *
- * On a wide screen the project and the date get columns of their own, so the
- * list reads across like a table. The actions stay out of sight until they are
- * wanted: under a mouse they fade in at the end of the row (on hover or with
- * the keyboard focus), on a phone they sit behind ⋯. `always` keeps them out
- * (Overdue).
- */
-function Row({
-  entry,
-  project,
-  label,
-  late,
-  struck,
-  pending,
-  mode,
-  actions,
-  onOpen,
-  onMenu,
-  leading,
-}: {
-  entry: Entry;
-  project?: Category;
-  label?: string;
-  late?: boolean;
-  struck?: boolean;
-  pending?: boolean;
-  mode: "always" | "hover";
-  actions: RowAction[];
-  onOpen: () => void;
-  onMenu: () => void;
-  leading: React.ReactNode;
-}) {
-  const icons = actions
-    .filter((a) => !a.menuOnly)
-    .map((a) => {
-      const Icon = a.icon;
-      return (
-        <button
-          key={a.key}
-          type="button"
-          onClick={a.run}
-          disabled={pending}
-          className="icon-btn disabled:opacity-40"
-          aria-label={`${a.label}: ${entry.title}`}
-          title={a.hint ?? a.label}
-        >
-          <Icon className="h-[18px] w-[18px]" />
-        </button>
-      );
-    });
-  const hover = mode === "hover";
-  const isTodo = entry.type === "todo";
-  const stripe = isTodo ? null : (project?.color ?? NO_PROJECT_COLOR);
-  const tone = late ? "font-medium text-accent-bright" : "text-neutral-400";
-  // With its actions always out, a phone row has no room left for the date
-  // beside the title — it goes under it instead.
-  const dateBelow = !hover && Boolean(label);
-  return (
-    <li className="group relative flex items-center pl-2 pr-1 transition-colors hover:bg-neutral-800/50 active:bg-neutral-800/50">
-      {stripe && (
-        <span
-          aria-hidden
-          className={`pointer-events-none absolute bottom-2 left-1 top-2 w-[3px] rounded-full ${
-            struck ? "opacity-40" : ""
-          }`}
-          style={{ backgroundColor: stripe }}
-        />
-      )}
-      {leading}
-      <button
-        type="button"
-        onClick={onOpen}
-        className={`flex min-w-0 flex-1 items-center gap-3 self-stretch pr-2 text-left ${
-          isTodo ? "py-2" : "py-2.5"
-        }`}
-      >
-        <span className="min-w-0 flex-1">
-          <span
-            className={`line-clamp-2 text-sm leading-snug sm:line-clamp-1 ${
-              struck ? "text-neutral-500 line-through" : "text-neutral-100"
-            }`}
-          >
-            {entry.title}
-          </span>
-          {(project || dateBelow) && (
-            <span
-              className={`mt-0.5 flex min-w-0 items-center gap-x-2 text-xs text-neutral-500 lg:hidden ${
-                project ? "" : "sm:hidden"
-              }`}
-            >
-              {dateBelow && (
-                <span className={`shrink-0 tabular-nums sm:hidden ${tone}`}>{label}</span>
-              )}
-              {project && <span className="truncate">{project.name}</span>}
-            </span>
-          )}
-        </span>
-        {/* wide screens: the project in a column of its own */}
-        <span className="hidden w-36 shrink-0 truncate text-xs text-neutral-500 lg:block xl:w-44">
-          {project?.name}
-        </span>
-        <span
-          className={`shrink-0 text-xs tabular-nums lg:w-28 lg:text-right ${tone} ${
-            dateBelow ? "hidden sm:block" : label ? "" : "hidden lg:block"
-          }`}
-        >
-          {label}
-        </span>
-      </button>
-      {hover ? (
-        <>
-          {/* Under a mouse: a column of their own, faded in on hover or with
-              the keyboard focus. Faded rather than hidden — a hidden button
-              cannot take the focus, so tabbing onto it would drop it. */}
-          <span className="pointer-events-none hidden w-[4.5rem] shrink-0 items-center justify-end opacity-0 transition-opacity duration-150 pointer-fine:flex group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:pointer-events-auto group-has-[:focus-visible]:opacity-100">
-            {icons}
-          </span>
-          <button
-            type="button"
-            onClick={onMenu}
-            disabled={pending}
-            className="icon-btn text-neutral-500 disabled:opacity-40 pointer-fine:hidden"
-            aria-label={`More: ${entry.title}`}
-            title="More"
-          >
-            <Ellipsis className="h-[18px] w-[18px]" />
-          </button>
-        </>
-      ) : (
-        <span className="flex shrink-0 items-center pointer-fine:w-[4.5rem] pointer-fine:justify-end">
-          {icons}
-        </span>
-      )}
-    </li>
   );
 }
 
@@ -1598,44 +1475,6 @@ function FilterChip({ label, onClear }: { label: string; onClear: () => void }) 
   );
 }
 
-/** The row actions as a list — the ⋯ menu on a phone. */
-function ActionSheet({
-  entry,
-  actions,
-  onClose,
-}: {
-  entry: Entry;
-  actions: RowAction[];
-  onClose: () => void;
-}) {
-  return (
-    <Sheet title={entry.title} onClose={onClose}>
-      <ul className="divide-y divide-neutral-700/60 overflow-hidden rounded-xl bg-neutral-800">
-        {actions.map((a) => {
-          const Icon = a.icon;
-          return (
-            <li key={a.key}>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  a.run();
-                }}
-                className={`flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] transition-colors active:bg-neutral-700 ${
-                  a.destructive ? "text-accent-bright" : "text-neutral-100"
-                }`}
-              >
-                <Icon className="h-[18px] w-[18px] shrink-0" />
-                {a.label}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </Sheet>
-  );
-}
-
 /** What the list shows: one kind or all, one project or all, events or not. */
 function FilterSheet({
   typeFilter,
@@ -1645,6 +1484,7 @@ function FilterSheet({
   showEvents,
   onShowEvents,
   categories,
+  projectsOnly,
   onManageProjects,
   onClose,
 }: {
@@ -1655,10 +1495,13 @@ function FilterSheet({
   showEvents: boolean;
   onShowEvents: (value: boolean) => void;
   categories: Category[];
+  /** The recurring tab: no kinds, no events — just the project. */
+  projectsOnly: boolean;
   onManageProjects: () => void;
   onClose: () => void;
 }) {
-  const active = typeFilter !== "all" || projectFilter !== "all" || showEvents;
+  const active =
+    projectFilter !== "all" || (!projectsOnly && (typeFilter !== "all" || showEvents));
   return (
     <Sheet
       title="Filter"
@@ -1685,24 +1528,26 @@ function FilterSheet({
         </>
       )}
     >
-      <section aria-label="Kind">
-        <p className="section-label">Show</p>
-        <div className="segmented mt-2 flex w-full" role="group" aria-label="Kind">
-          {TYPE_FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              onClick={() => onTypeFilter(f.key)}
-              aria-pressed={typeFilter === f.key}
-              className="flex-1"
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </section>
+      {!projectsOnly && (
+        <section aria-label="Kind">
+          <p className="section-label">Show</p>
+          <div className="segmented mt-2 flex w-full" role="group" aria-label="Kind">
+            {TYPE_FILTERS.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => onTypeFilter(f.key)}
+                aria-pressed={typeFilter === f.key}
+                className="flex-1"
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
-      <section className="mt-6" aria-label="Project">
+      <section className={projectsOnly ? "" : "mt-6"} aria-label="Project">
         <div className="flex items-center justify-between gap-2">
           <p className="section-label">Project</p>
           <button
@@ -1743,7 +1588,7 @@ function FilterSheet({
         )}
       </section>
 
-      {typeFilter === "all" && (
+      {!projectsOnly && typeFilter === "all" && (
         <div className="mt-6 rounded-xl bg-neutral-800 px-3.5">
           <Switch checked={showEvents} onChange={onShowEvents} label="Show events" />
         </div>
@@ -1792,6 +1637,7 @@ function PlannerSidebar({
   showEvents,
   onShowEvents,
   onManageProjects,
+  projectsOnly,
 }: {
   nav: NavItem[];
   active: SectionKey | null;
@@ -1805,6 +1651,8 @@ function PlannerSidebar({
   showEvents: boolean;
   onShowEvents: (value: boolean) => void;
   onManageProjects: () => void;
+  /** The recurring tab: no kinds, no sections — just the projects. */
+  projectsOnly: boolean;
 }) {
   const item =
     "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors";
@@ -1814,59 +1662,63 @@ function PlannerSidebar({
           out in the gap beside the list, clear of the content (which keeps the
           column's width), and the bottom edge fades so the cut says "more". */}
       <div className="sticky top-6 -mr-6 flex max-h-[calc(100dvh-7.5rem)] flex-col gap-6 overflow-y-auto pb-6 pr-3 [scrollbar-gutter:stable] [mask-image:linear-gradient(to_bottom,#000_calc(100%_-_1.5rem),transparent)]">
-        <div className="segmented flex w-full" role="group" aria-label="Show">
-          {TYPE_FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              onClick={() => onTypeFilter(f.key)}
-              aria-pressed={typeFilter === f.key}
-              className="flex-1 px-1"
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
+        {!projectsOnly && (
+          <>
+            <div className="segmented flex w-full" role="group" aria-label="Show">
+              {TYPE_FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => onTypeFilter(f.key)}
+                  aria-pressed={typeFilter === f.key}
+                  className="flex-1 px-1"
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
 
-        <nav aria-label="Sections">
-          <ul className="flex flex-col gap-0.5">
-            {nav.map((n) => {
-              const Icon = n.icon;
-              const current = active === n.key && !n.disabled;
-              return (
-                <li key={n.key}>
-                  <button
-                    type="button"
-                    onClick={() => onJump(n.key)}
-                    disabled={n.disabled}
-                    aria-current={current ? "location" : undefined}
-                    className={`${item} disabled:opacity-35 ${
-                      current
-                        ? "bg-neutral-800 text-white"
-                        : "text-neutral-300 enabled:hover:bg-neutral-900"
-                    }`}
-                  >
-                    <Icon
-                      className={`h-4 w-4 shrink-0 ${
-                        n.late && n.count > 0 ? "text-accent-bright" : "text-neutral-500"
-                      }`}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{n.label}</span>
-                    {n.count > 0 && (
-                      <span
-                        className={`text-xs tabular-nums ${
-                          n.late ? "font-semibold text-accent-bright" : "text-neutral-500"
+            <nav aria-label="Sections">
+              <ul className="flex flex-col gap-0.5">
+                {nav.map((n) => {
+                  const Icon = n.icon;
+                  const current = active === n.key && !n.disabled;
+                  return (
+                    <li key={n.key}>
+                      <button
+                        type="button"
+                        onClick={() => onJump(n.key)}
+                        disabled={n.disabled}
+                        aria-current={current ? "location" : undefined}
+                        className={`${item} disabled:opacity-35 ${
+                          current
+                            ? "bg-neutral-800 text-white"
+                            : "text-neutral-300 enabled:hover:bg-neutral-900"
                         }`}
                       >
-                        {n.count}
-                      </span>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            n.late && n.count > 0 ? "text-accent-bright" : "text-neutral-500"
+                          }`}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{n.label}</span>
+                        {n.count > 0 && (
+                          <span
+                            className={`text-xs tabular-nums ${
+                              n.late ? "font-semibold text-accent-bright" : "text-neutral-500"
+                            }`}
+                          >
+                            {n.count}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+          </>
+        )}
 
         <section aria-label="Projects">
           <div className="flex items-center justify-between gap-2 pl-2.5">
@@ -1916,7 +1768,7 @@ function PlannerSidebar({
           )}
         </section>
 
-        {typeFilter === "all" && (
+        {!projectsOnly && typeFilter === "all" && (
           <div className="rounded-xl bg-neutral-900 px-3">
             <Switch checked={showEvents} onChange={onShowEvents} label="Show events" />
           </div>

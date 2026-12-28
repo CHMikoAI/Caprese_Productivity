@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight, NotebookPen } from "lucide-react";
+import { ChevronRight, NotebookPen, Repeat } from "lucide-react";
 import {
   addDays,
   formatDayFull,
@@ -16,6 +16,7 @@ import {
 } from "@/lib/dates";
 import { ENTRY_TYPE_ICON } from "@/lib/entryIcons";
 import { isFinished } from "@/lib/entryStatus";
+import { isOccurrence } from "@/lib/recurrence";
 import { PILLAR_META } from "@/lib/pillarIcons";
 import type { Category, Entry, JournalEntry } from "@/lib/types";
 
@@ -242,10 +243,13 @@ export function DayAgenda({
                     >
                       {entry.title}
                     </span>
-                    {(TypeIcon || meta) && (
+                    {(TypeIcon || meta || isOccurrence(entry)) && (
                       <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-neutral-500">
                         {TypeIcon && (
                           <TypeIcon className="h-3 w-3 shrink-0" aria-label={entry.type} />
+                        )}
+                        {isOccurrence(entry) && (
+                          <Repeat className="h-3 w-3 shrink-0" aria-label="Repeats" />
                         )}
                         {meta && <span className="truncate">{meta}</span>}
                       </span>

@@ -33,6 +33,45 @@ export type Entry = {
   // A to-do's calendar week (that week's Monday, yyyy-mm-dd) — optional. With
   // one, the to-do is on that week's plan in the calendar.
   plan_week?: string | null;
+  // Set on an occurrence of a recurring series: which one, and the date the
+  // rule gives for it — which stays its key when it is moved to another day.
+  // An occurrence only has a row once it was done, moved or skipped (then it
+  // is `cancelled`); see lib/recurrence.ts.
+  recurrence_id?: string | null;
+  occurrence_date?: string | null;
+  created_at: string;
+};
+
+export const RECURRENCE_FREQS = ["daily", "weekly", "monthly", "yearly"] as const;
+export type RecurrenceFreq = (typeof RECURRENCE_FREQS)[number];
+
+/** When a series falls — in local time, wherever it is looked at. */
+export type RecurrenceRule = {
+  freq: RecurrenceFreq;
+  every: number; // every n days / weeks / months / years
+  // Weekly: 1 = Monday … 7 = Sunday. None = any day of the week: a task that
+  // shows on the week's plan instead of on a day.
+  weekdays: number[];
+  // The first day it can fall on (yyyy-mm-dd). It sets the beat of `every`,
+  // and for monthly and yearly the day it falls on.
+  start_date: string;
+  start_min: number | null; // minutes since midnight; null = all day (or any day)
+  duration_min: number | null;
+};
+
+/** A rule a series had before it was changed, and the days it applied to. */
+export type PastRule = RecurrenceRule & { from: string | null; to: string };
+
+/** A recurring task or event: one rule that stands for all its occurrences. */
+export type Recurrence = RecurrenceRule & {
+  id: string;
+  type: "task" | "event";
+  title: string;
+  category_id: string | null;
+  description: string | null; // sanitized HTML
+  end_date: string | null; // the last day it can fall on; null = no end
+  rule_from: string | null; // the rule counts from here; before it, `history`
+  history: PastRule[];
   created_at: string;
 };
 
