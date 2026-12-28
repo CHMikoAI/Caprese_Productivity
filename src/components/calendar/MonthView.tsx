@@ -24,6 +24,8 @@ export default function MonthView({
   entries,
   categoryById,
   journalByDate,
+  chosenDay,
+  onTapDay,
   onOpenDay,
   onSelectEntry,
 }: {
@@ -32,7 +34,11 @@ export default function MonthView({
   entries: Entry[];
   categoryById: Map<string, Category>;
   journalByDate: Map<string, JournalEntry>;
-  /** Tapping a day drills into it — the day view, anchored on that date. */
+  /** The day in focus — "New" starts on it. */
+  chosenDay: Date;
+  /** A click chooses a day; on the chosen one it opens it. */
+  onTapDay: (day: Date) => void;
+  /** Straight to the day view ("+2 more"). */
   onOpenDay: (day: Date) => void;
   onSelectEntry: (entry: Entry) => void;
 }) {
@@ -65,12 +71,13 @@ export default function MonthView({
           const key = toDateKey(day);
           const inMonth = day.getMonth() === month;
           const isToday = isSameDay(day, now);
+          const chosen = isSameDay(day, chosenDay);
           const dayEntries = entriesByDay.get(key) ?? [];
 
           return (
             <div
               key={key}
-              onClick={() => onOpenDay(day)}
+              onClick={() => onTapDay(day)}
               // A real button can't hold the entry chips (buttons don't nest),
               // so the cell is a div that behaves like one — keyboard included.
               role="button"
@@ -79,17 +86,20 @@ export default function MonthView({
                 if (e.target !== e.currentTarget) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  onOpenDay(day);
+                  onTapDay(day);
                 }
               }}
-              aria-label={`Open ${day.getDate()}.${day.getMonth() + 1}.${day.getFullYear()}${
+              aria-pressed={chosen}
+              aria-label={`${chosen ? "Open" : "Choose"} ${day.getDate()}.${day.getMonth() + 1}.${day.getFullYear()}${
                 dayEntries.length > 0
                   ? ` — ${dayEntries.length} ${dayEntries.length === 1 ? "entry" : "entries"}`
                   : ""
               }`}
-              title="Open this day"
-              className={`flex min-h-0 min-w-0 cursor-pointer flex-col gap-1 border-b border-r border-neutral-800/50 p-1.5 transition-colors hover:bg-neutral-900/40 ${
-                inMonth ? "" : "bg-neutral-950/60"
+              title={chosen ? "Open this day" : "Choose this day"}
+              className={`flex min-h-0 min-w-0 cursor-pointer flex-col gap-1 border-b border-r border-neutral-800/50 p-1.5 transition-colors ${
+                chosen
+                  ? "bg-neutral-900"
+                  : `hover:bg-neutral-900/40 ${inMonth ? "" : "bg-neutral-950/60"}`
               }`}
             >
               <div className="flex items-center justify-end gap-1">
@@ -98,7 +108,11 @@ export default function MonthView({
                   className={
                     isToday
                       ? "flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-white"
-                      : `text-[11px] ${inMonth ? "text-neutral-400" : "text-neutral-600"}`
+                      : chosen
+                        ? "flex h-5 w-5 items-center justify-center rounded-full bg-neutral-100 text-[11px] font-semibold text-neutral-950"
+                        : `flex h-5 min-w-5 items-center justify-center text-[11px] ${
+                            inMonth ? "text-neutral-400" : "text-neutral-600"
+                          }`
                   }
                 >
                   {day.getDate()}
@@ -147,9 +161,16 @@ export default function MonthView({
                   );
                 })}
                 {dayEntries.length > MAX_CHIPS && (
-                  <span className="px-1 text-[10px] text-neutral-500">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenDay(day);
+                    }}
+                    className="self-start rounded px-1 text-[10px] text-neutral-500 transition-colors hover:text-neutral-200"
+                  >
                     +{dayEntries.length - MAX_CHIPS} more
-                  </span>
+                  </button>
                 )}
               </div>
             </div>
