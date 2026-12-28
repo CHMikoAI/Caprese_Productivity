@@ -18,6 +18,7 @@ import {
   addMinutes,
   addMonths,
   dateRangeLabel,
+  formatDayFull,
   formatDayLong,
   fromDateKey,
   isSameDay,
@@ -65,7 +66,7 @@ const HOUR_PX = SLOT_PX * 2;
 const GRID_HEIGHT = 24 * HOUR_PX;
 const SCROLL_TO_HOUR = 7;
 const VIEW_STORAGE_KEY = "caprese_view";
-/** Month view: choose the day in view (a page still settling included). */
+/** The chosen day is the one the view opens on (a page still settling included). */
 const FROM_ANCHOR = "anchor";
 const PLAN_STORAGE_KEY = "caprese_week_plan";
 
@@ -241,10 +242,10 @@ export default function WeekCalendar({
     restoreView(window.matchMedia(MOBILE_MEDIA).matches),
   );
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()));
-  // The day chosen in the phone's month view (its entries are listed under
-  // the grid): a yyyy-mm-dd key, or FROM_ANCHOR for "the day that was in view
-  // when the month opened". Only counts while it lies in the month on screen.
-  const [monthPick, setMonthPick] = useState<string | null>(null);
+  // The day that was chosen by tapping it — "New" starts on it: a yyyy-mm-dd
+  // key, or FROM_ANCHOR for "the day that was in focus when this view opened".
+  // Only counts while it is on screen; turning the page lets go of it.
+  const [picked, setPicked] = useState<string | null>(null);
   const [entries, setEntries] = useState(initialEntries);
   const [reviews, setReviews] = useState(initialReviews);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -380,7 +381,7 @@ export default function WeekCalendar({
     const onReselect = (e: Event) => {
       if ((e as CustomEvent<string>).detail !== "/calendar") return;
       setAnchor(startOfDay(new Date()));
-      setMonthPick(toDateKey(new Date()));
+      setPicked(toDateKey(new Date()));
       const el = scrollRef.current;
       if (el) el.scrollTo({ top: restingScrollTop(el, true), behavior: "smooth" });
     };
@@ -405,6 +406,34 @@ export default function WeekCalendar({
   useLayoutEffect(() => {
     showsTodayRef.current = visibleDays.some((d) => isSameDay(d, new Date()));
   }, [visibleDays]);
+
+  /** The day that was chosen, if it is on screen. A day page is its own. */
+  const chosenDay = useMemo(() => {
+    if (view === "day" || picked === FROM_ANCHOR) {
+      const inFocus = startOfDay(anchor);
+      // (A workweek has no room for the weekend.)
+      return view === "month" || visibleDays.some((d) => isSameDay(d, inFocus))
+        ? inFocus
+        : null;
+    }
+    if (!picked) return null;
+    const day = fromDateKey(picked);
+    if (view !== "month") return visibleDays.some((d) => isSameDay(d, day)) ? day : null;
+    // The desktop grid's greyed-out neighbours can be chosen in place; on a
+    // phone a tap on one turns to its month.
+    const month = startOfMonth(anchor);
+    const from = isMobile ? month : startOfWeek(month);
+    const to = isMobile ? addMonths(month, 1) : addDays(from, 42);
+    return day >= from && day < to ? day : null;
+  }, [view, picked, anchor, visibleDays, isMobile]);
+
+  /** A month always has a day in focus: the chosen one, else today, else the 1st. */
+  const monthDay = useMemo(() => {
+    if (chosenDay) return chosenDay;
+    const today = startOfDay(now);
+    const month = startOfMonth(anchor);
+    return isSameDay(startOfMonth(today), month) ? today : month;
+  }, [chosenDay, anchor, now]);
 
   /** Whether the phone paging (windowed days + transform pager) is in effect. */
   const paging = isMobile && (view === "day" || view === "3day");
@@ -474,7 +503,10 @@ export default function WeekCalendar({
     rootRef: mobileRootRef,
     pageWidth,
     strips: [headerStripRef, allDayStripRef, bodyStripRef],
-    onPage: (delta) => setAnchor((a) => addDays(a, delta * daysPerPage)),
+    onPage: (delta) => {
+      setAnchor((a) => addDays(a, delta * daysPerPage));
+      if (view !== "day") setPicked(null);
+    },
     resetKey: `${view}|${toDateKey(anchor)}`,
     onGestureStart: cancelTouchIntents,
   });
@@ -502,7 +534,7 @@ export default function WeekCalendar({
     onPage: (delta) => {
       setAnchor((a) => addMonths(a, delta));
       // A new month opens on today when it holds it, else on the 1st.
-      setMonthPick(null);
+      setPicked(null);
     },
     resetKey: toDateKey(anchor),
   });
@@ -921,21 +953,18 @@ export default function WeekCalendar({
     setCreateDrag(null);
   }
 
+  /** Where "New" starts: on the chosen day — else today if it is in view, else
+   * the first day that is. Today at the next half hour, other days at 9:00. */
   function defaultNewStart() {
     const current = new Date();
-    const inView =
+    const day =
       view === "month"
-        ? current.getMonth() === anchor.getMonth() &&
-          current.getFullYear() === anchor.getFullYear()
-        : visibleDays.some((d) => isSameDay(d, current));
-    if (inView && view !== "month") {
-      const next = new Date(current);
-      const m = current.getMinutes();
-      next.setMinutes(m % 30 === 0 ? m : m + (30 - (m % 30)), 0, 0);
-      return next;
-    }
-    const base = view === "month" ? startOfMonth(anchor) : visibleDays[0];
-    return addMinutes(startOfDay(base), 9 * 60);
+        ? monthDay
+        : (chosenDay ?? visibleDays.find((d) => isSameDay(d, current)) ?? visibleDays[0]);
+    if (!isSameDay(day, current)) return addMinutes(startOfDay(day), 9 * 60);
+    // Late in the evening the next half hour would already be tomorrow.
+    const next = Math.min(Math.ceil(minutesSinceMidnight(current) / 30) * 30, 23.5 * 60);
+    return addMinutes(startOfDay(day), next);
   }
 
   // ----- mutations -----
@@ -1053,8 +1082,8 @@ export default function WeekCalendar({
 
   // ----- week plan -----
 
-  /** The week the plan is about: the one in view (the anchor's, in a month). */
-  const planWeekStart = startOfWeek(view === "month" ? anchor : visibleDays[0]);
+  /** The week the plan is about: the one in view (in a month, the chosen day's). */
+  const planWeekStart = startOfWeek(view === "month" ? monthDay : visibleDays[0]);
   const planKey = toDateKey(planWeekStart);
   const planReview = reviews.find((r) => r.week_start === planKey);
   const planFocusSeconds = weekFocusSeconds(focusSessions, planKey, now.getTime());
@@ -1193,14 +1222,11 @@ export default function WeekCalendar({
       reviewBusy={reviewBusy}
       focusSeconds={planFocusSeconds}
       focusOpen={planFocusOpen}
-      onPrevWeek={() => setAnchor((a) => addDays(a, -7))}
-      onNextWeek={() => setAnchor((a) => addDays(a, 7))}
+      onPrevWeek={() => stepPlanWeek(-1)}
+      onNextWeek={() => stepPlanWeek(1)}
       onClosePanel={variant === "panel" ? () => setPlanOpen(false) : undefined}
       onOpenEntry={openEntry}
-      onOpenDay={(day) => {
-        setAnchor(startOfDay(day));
-        setView("day");
-      }}
+      onOpenDay={openDay}
       onToggle={toggleEntry}
       onSkip={recurring.skip}
       onMoveTodos={moveTodos}
@@ -1210,7 +1236,7 @@ export default function WeekCalendar({
     />
   );
 
-  /** "New": an event at a sensible time — on the plan, a to-do for its week. */
+  /** "New": an event on the chosen day — on the plan, a to-do for its week. */
   function openNew() {
     setModal({
       mode: "create",
@@ -1227,59 +1253,58 @@ export default function WeekCalendar({
 
   function goPrev() {
     if (dayPager.go(-1) || monthPager.go(-1)) return;
+    setPicked(null);
     setAnchor((a) =>
       view === "month" ? addMonths(a, -1) : addDays(a, -stepDays),
     );
   }
   function goNext() {
     if (dayPager.go(1) || monthPager.go(1)) return;
+    setPicked(null);
     setAnchor((a) =>
       view === "month" ? addMonths(a, 1) : addDays(a, stepDays),
     );
   }
   function goToday() {
     setAnchor(startOfDay(new Date()));
-    setMonthPick(toDateKey(new Date()));
+    setPicked(toDateKey(new Date()));
+  }
+  /** The plan's own arrows: a week on — in a month, along with the chosen day. */
+  function stepPlanWeek(weeks: -1 | 1) {
+    setAnchor(addDays(view === "month" ? monthDay : anchor, weeks * 7));
+    setPicked(view === "month" ? FROM_ANCHOR : null);
+  }
+  function openDay(day: Date) {
+    setAnchor(startOfDay(day));
+    setView("day");
   }
 
-  // ----- the phone's month view: a chosen day and its list -----
-
-  /** The chosen day: the one picked, else today, else the 1st — always one
-   * that lies in the month on screen. */
-  const monthDay = useMemo(() => {
-    const own = (d: Date) =>
-      d.getFullYear() === anchor.getFullYear() && d.getMonth() === anchor.getMonth();
-    if (monthPick === FROM_ANCHOR) return startOfDay(anchor);
-    if (monthPick) {
-      const picked = fromDateKey(monthPick);
-      if (own(picked)) return picked;
-    }
-    const today = startOfDay(now);
-    return own(today) ? today : startOfMonth(anchor);
-  }, [monthPick, anchor, now]);
-
-  /** First tap picks a day; a tap on the picked day opens it. A day of the
-   * neighbouring month (greyed out) turns to that month. */
-  function tapMonthDay(day: Date) {
-    if (isSameDay(day, monthDay)) {
-      setAnchor(startOfDay(day));
-      setView("day");
+  /** First tap chooses a day; a tap on the chosen day opens it. On a phone a
+   * greyed-out day of the neighbouring month turns to that month. */
+  function tapDay(day: Date) {
+    const inFocus = view === "month" ? monthDay : chosenDay;
+    if (inFocus && isSameDay(day, inFocus)) {
+      openDay(day);
       return;
     }
-    if (day.getMonth() !== anchor.getMonth() || day.getFullYear() !== anchor.getFullYear()) {
+    if (
+      monthPaging &&
+      (day.getMonth() !== anchor.getMonth() || day.getFullYear() !== anchor.getFullYear())
+    ) {
       setAnchor(startOfDay(day));
     }
-    setMonthPick(toDateKey(day));
+    setPicked(toDateKey(day));
   }
 
-  /** Changing views keeps the day in focus: the month opens on the day that
-   * was showing, and the day views open on the day picked in the month. */
+  /** Changing views keeps the day in focus: the next one opens on the day that
+   * was showing or chosen. */
   function switchView(next: View) {
     if (next === view) return;
-    // FROM_ANCHOR, not the anchor itself: a day page still settling turns
-    // the anchor only once it arrives.
-    if (next === "month") setMonthPick(FROM_ANCHOR);
-    else if (view === "month" && isMobile) setAnchor(monthDay);
+    const day = view === "month" ? monthDay : chosenDay;
+    // From a day page FROM_ANCHOR does it alone: one that is still settling
+    // turns the anchor only once it arrives.
+    if (day && view !== "day") setAnchor(day);
+    setPicked(day || next === "month" ? FROM_ANCHOR : null);
     setView(next);
   }
 
@@ -1318,26 +1343,54 @@ export default function WeekCalendar({
   // instead of re-filling every column with another day.
   const dayHeaderCell = (day: Date) => {
     const isToday = isSameDay(day, now);
-    return (
-      <div
-        key={toDateKey(day)}
-        style={dayColStyle}
-        className={`flex items-center justify-center gap-1.5 border-l border-neutral-800/40 py-2.5 text-sm ${dayColClass}`}
-      >
-        <span className={isToday ? "text-neutral-100" : "text-neutral-500"}>
+    // A day page shows its one day anyway; where there are several, a tap on
+    // the header chooses one.
+    const choosable = view !== "day";
+    const chosen = choosable && chosenDay != null && isSameDay(day, chosenDay);
+    const className = `flex items-center justify-center gap-1 border-l border-neutral-800/40 py-2.5 text-sm ${dayColClass}`;
+    const label = (
+      <>
+        <span className={isToday || chosen ? "text-neutral-100" : "text-neutral-500"}>
           {WEEKDAYS_SHORT[(day.getDay() + 6) % 7]}
         </span>
         <span
-          className={
+          className={`flex h-6 w-6 items-center justify-center rounded-full ${
             isToday
-              ? "flex h-6 w-6 items-center justify-center rounded-full bg-accent text-xs font-semibold text-white"
-              : "text-neutral-300"
-          }
+              ? "bg-accent text-xs font-semibold text-white"
+              : chosen
+                ? "bg-neutral-100 text-xs font-semibold text-neutral-950"
+                : "text-neutral-300"
+          }`}
         >
           {day.getDate()}
         </span>
         <JournalDayMarker entry={journalByDate.get(toDateKey(day))} />
-      </div>
+      </>
+    );
+    if (!choosable) {
+      return (
+        <div key={toDateKey(day)} style={dayColStyle} className={className}>
+          {label}
+        </div>
+      );
+    }
+    return (
+      <button
+        key={toDateKey(day)}
+        type="button"
+        onClick={() => {
+          if (dayPager.isPagingTouch()) return;
+          tapDay(day);
+        }}
+        aria-pressed={chosen}
+        aria-current={isToday ? "date" : undefined}
+        aria-label={formatDayFull(day)}
+        title={chosen ? "Open this day" : "Choose this day"}
+        style={dayColStyle}
+        className={`${className} transition-colors hover:bg-neutral-900/60 active:bg-neutral-900`}
+      >
+        {label}
+      </button>
     );
   };
 
@@ -1487,13 +1540,11 @@ export default function WeekCalendar({
       entries={timedEntries}
       categoryById={categoryById}
       journalByDate={journalByDate}
-      // Drill into a day: same gesture on phone and desktop. Creating an entry
-      // from the month grid now goes through that day view (or the New button),
-      // which keeps a tap unambiguous — especially next to the swipe pager.
-      onOpenDay={(day) => {
-        setAnchor(startOfDay(day));
-        setView("day");
-      }}
+      chosenDay={monthDay}
+      // Same gesture on phone and desktop: a click chooses the day (New starts
+      // on it), another one opens it.
+      onTapDay={tapDay}
+      onOpenDay={openDay}
       onSelectEntry={openEntry}
     />
   );
@@ -1635,7 +1686,7 @@ export default function WeekCalendar({
                         entriesByDay={monthEntriesByDay}
                         categoryById={categoryById}
                         selectedKey={off === 0 ? toDateKey(monthDay) : null}
-                        onTapDay={tapMonthDay}
+                        onTapDay={tapDay}
                       />
                     </div>
                   ))}
@@ -1649,10 +1700,7 @@ export default function WeekCalendar({
                   categoryById={categoryById}
                   journal={journalByDate.get(toDateKey(monthDay))}
                   onOpenEntry={openEntry}
-                  onOpenDay={() => {
-                    setAnchor(monthDay);
-                    setView("day");
-                  }}
+                  onOpenDay={() => openDay(monthDay)}
                 />
               </div>
             </div>
