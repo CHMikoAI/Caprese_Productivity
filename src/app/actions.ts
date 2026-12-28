@@ -11,6 +11,7 @@ import {
   focusPicksForHour,
   sessionSeconds,
 } from "@/lib/focus";
+import { reviseSeries } from "@/lib/recurrence";
 import { getSupabase } from "@/lib/supabase";
 import { sanitizeHtml } from "@/lib/sanitize";
 import {
@@ -21,7 +22,7 @@ import {
   type Ingredient,
   type Salad,
 } from "@/lib/rewards";
-import { PARTNER_NOTE_MIN, PARTNER_OUTCOMES } from "@/lib/types";
+import { PARTNER_NOTE_MIN, PARTNER_OUTCOMES, RECURRENCE_FREQS } from "@/lib/types";
 import { REVIEW_OPENS_AFTER_DAYS, REVIEW_OPEN_WEEKS_BACK } from "@/lib/weekReview";
 import type {
   Category,
@@ -33,6 +34,8 @@ import type {
   PartnerGoal,
   PartnerOutcome,
   Pillar,
+  Recurrence,
+  RecurrenceRule,
   Thought,
   ThoughtSource,
   WeekReview,
@@ -148,6 +151,13 @@ export type EntryInput = {
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** The ledger key of a finished task — see `saveOccurrence` for a recurring one. */
+function taskGrantKey(entry: Entry): string {
+  return entry.recurrence_id
+    ? `${entry.recurrence_id}:${entry.occurrence_date}`
+    : entry.id;
+}
+
 /** A week is named by its Monday (yyyy-mm-dd). */
 function mondayKey(value: string): string {
   if (!DATE_KEY.test(value) || new Date(`${value}T00:00:00Z`).getUTCDay() !== 1) {
@@ -223,7 +233,7 @@ export async function setEntryStatus(
   let picksAwarded = 0;
   if (entry.type === "task" && status === "done") {
     picksAwarded = await grantPicks([
-      { source: "task", source_key: entry.id, picks: PICKS_FOR.task },
+      { source: "task", source_key: taskGrantKey(entry), picks: PICKS_FOR.task },
     ]);
   } else if (entry.type === "goal" && status === "achieved") {
     picksAwarded = await grantPicks([
@@ -307,6 +317,233 @@ export async function postponeEntry(
       plan_week: null,
     })
     .eq("id", id);
+  if (error) throw new Error(error.message);
+  refreshPlanning();
+}
+
+// ---------- recurring tasks and events ----------
+
+export type RecurrenceInput = RecurrenceRule & {
+  title: string;
+  category_id: string | null;
+  description: string | null;
+  end_date: string | null;
+};
+
+const int = (value: number, min: number, max: number) =>
+  Number.isInteger(value) && value >= min && value <= max;
+
+/** The columns a series is saved with, checked as a whole. */
+function recurrenceRow(type: Recurrence["type"], input: RecurrenceInput) {
+  const title = input.title.trim();
+  const weekdays =
+    input.freq === "weekly"
+      ? [...new Set(input.weekdays)].sort((a, b) => a - b)
+      : [];
+  const byWeek = input.freq === "weekly" && weekdays.length === 0;
+  const timed = input.start_min !== null && !byWeek;
+  const valid =
+    title !== "" &&
+    RECURRENCE_FREQS.includes(input.freq) &&
+    int(input.every, 1, 99) &&
+    weekdays.every((day) => int(day, 1, 7)) &&
+    DATE_KEY.test(input.start_date) &&
+    (input.end_date === null || DATE_KEY.test(input.end_date)) &&
+    // "Any day of the week" is something to tick off; an event has a day.
+    !(type === "event" && byWeek) &&
+    (!timed ||
+      (int(input.start_min!, 0, 1439) && int(input.duration_min ?? 0, 1, 1440)));
+  if (!valid) throw new Error("Invalid recurring entry.");
+  return {
+    title,
+    category_id: input.category_id,
+    description: input.description ? sanitizeHtml(input.description) : null,
+    freq: input.freq,
+    every: input.every,
+    weekdays,
+    start_date: input.start_date,
+    end_date: input.end_date,
+    start_min: timed ? input.start_min : null,
+    duration_min: timed ? input.duration_min : null,
+  };
+}
+
+async function getRecurrence(id: string): Promise<Recurrence> {
+  const { data, error } = await db()
+    .from("recurrences")
+    .select("*")
+    .eq("id", id)
+    .single();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function createRecurrence(
+  type: Recurrence["type"],
+  input: RecurrenceInput,
+): Promise<Recurrence> {
+  if (type !== "task" && type !== "event") throw new Error("Invalid type.");
+  const { data, error } = await db()
+    .from("recurrences")
+    .insert({ type, ...recurrenceRow(type, input) })
+    .select()
+    .single();
+  if (error) throw new Error(error.message);
+  refreshPlanning();
+  return data;
+}
+
+/**
+ * Change a series. A new rhythm or time counts from today on (the caller's
+ * local day): what is behind keeps the old one, and occurrences ahead that had
+ * been moved or skipped fall in line again. Finished ones are never touched.
+ */
+export async function updateRecurrence(
+  id: string,
+  input: RecurrenceInput,
+  today: string,
+): Promise<Recurrence> {
+  if (!DATE_KEY.test(today)) throw new Error("Invalid date.");
+  const current = await getRecurrence(id);
+  const row = recurrenceRow(current.type, input);
+  const { resetFrom, ...revision } = reviseSeries(current, row, today);
+  const { data, error } = await db()
+    .from("recurrences")
+    .update({ ...row, ...revision })
+    .eq("id", id)
+    .select()
+    .single();
+  if (error) throw new Error(error.message);
+
+  if (resetFrom) {
+    const { error: resetError } = await db()
+      .from("entries")
+      .delete()
+      .eq("recurrence_id", id)
+      .gte("occurrence_date", resetFrom)
+      .in("status", ["active", "cancelled"]);
+    if (resetError) throw new Error(resetError.message);
+  }
+  // Open occurrences that have a row of their own carry the series' details.
+  const { error: rowsError } = await db()
+    .from("entries")
+    .update({
+      title: row.title,
+      category_id: row.category_id,
+      description: row.description,
+    })
+    .eq("recurrence_id", id)
+    .eq("status", "active");
+  if (rowsError) throw new Error(rowsError.message);
+  refreshPlanning();
+  return data;
+}
+
+/** Give a series a last day: how it is ended, or its end taken back (Undo). */
+export async function setRecurrenceEnd(
+  id: string,
+  endDate: string | null,
+): Promise<void> {
+  if (endDate !== null && !DATE_KEY.test(endDate)) throw new Error("Invalid date.");
+  const { error } = await db()
+    .from("recurrences")
+    .update({ end_date: endDate })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+  refreshPlanning();
+}
+
+/**
+ * Delete a series, or bring it back (Undo). It is only hidden: finished tasks
+ * stay in the calendar, and so does the ledger key of each — a series that
+ * comes back never pays twice.
+ */
+export async function setRecurrenceDeleted(
+  id: string,
+  deleted: boolean,
+): Promise<void> {
+  const { error } = await db()
+    .from("recurrences")
+    .update({ deleted_at: deleted ? new Date().toISOString() : null })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+  refreshPlanning();
+}
+
+/**
+ * Store one occurrence of a series on its own: done (or open again), moved to
+ * another slot, or skipped (`cancelled`). A finished task pays the usual picks
+ * — once per occurrence, whatever happens to its row afterwards.
+ */
+export async function saveOccurrence(
+  occurrence: Pick<
+    Entry,
+    | "recurrence_id"
+    | "occurrence_date"
+    | "start_at"
+    | "end_at"
+    | "all_day"
+    | "plan_week"
+    | "status"
+  >,
+): Promise<{ entry: Entry; picksAwarded: number }> {
+  const { recurrence_id, occurrence_date, status, start_at, end_at } = occurrence;
+  if (!recurrence_id || !occurrence_date || !DATE_KEY.test(occurrence_date)) {
+    throw new Error("Not an occurrence.");
+  }
+  const series = await getRecurrence(recurrence_id);
+  if (
+    !(status === "active" || status === "cancelled") &&
+    !(status === "done" && series.type === "task")
+  ) {
+    throw new Error("Invalid status.");
+  }
+  const planWeek = start_at ? null : planWeekOf(series.type, occurrence.plan_week);
+  if (!planWeek && !(start_at && end_at)) throw new Error("Invalid slot.");
+
+  const { data, error } = await db()
+    .from("entries")
+    .upsert(
+      {
+        recurrence_id,
+        occurrence_date,
+        type: series.type,
+        title: series.title,
+        category_id: series.category_id,
+        description: series.description,
+        start_at,
+        end_at,
+        all_day: occurrence.all_day,
+        plan_week: planWeek,
+        status,
+      },
+      { onConflict: "recurrence_id,occurrence_date" },
+    )
+    .select()
+    .single();
+  if (error) throw new Error(error.message);
+  refreshPlanning();
+
+  const entry: Entry = data;
+  const picksAwarded =
+    status === "done"
+      ? await grantPicks([
+          { source: "task", source_key: taskGrantKey(entry), picks: PICKS_FOR.task },
+        ])
+      : 0;
+  return { entry, picksAwarded };
+}
+
+/** Drop what was stored for one occurrence, so the rule places it again. */
+export async function resetOccurrence(
+  recurrenceId: string,
+  date: string,
+): Promise<void> {
+  const { error } = await db()
+    .from("entries")
+    .delete()
+    .eq("recurrence_id", recurrenceId)
+    .eq("occurrence_date", date);
   if (error) throw new Error(error.message);
   refreshPlanning();
 }

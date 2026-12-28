@@ -9,7 +9,9 @@ import {
   ChevronsRight,
   Hourglass,
   Plus,
+  Repeat,
   RotateCcw,
+  SkipForward,
   Trophy,
   X,
 } from "lucide-react";
@@ -33,6 +35,7 @@ import { ENTRY_TYPE_ICON } from "@/lib/entryIcons";
 import { STATUS_LABEL } from "@/lib/entryStatus";
 import { FOCUS_GOAL_HOURS, formatFocus, formatHoursShort } from "@/lib/focus";
 import { FOCUS_HREF } from "@/lib/nav";
+import { isOccurrence } from "@/lib/recurrence";
 import { PICKS_FOR } from "@/lib/rewards";
 import type { Category, Entry, WeekReview } from "@/lib/types";
 import { REVIEW_OPENS_AFTER_DAYS, reviewWindow } from "@/lib/weekReview";
@@ -113,6 +116,7 @@ export default function WeekPlan({
   onOpenEntry,
   onOpenDay,
   onToggle,
+  onSkip,
   onMoveTodos,
   onAddTodo,
   onCloseWeek,
@@ -136,6 +140,8 @@ export default function WeekPlan({
   onOpenDay: (day: Date) => void;
   /** Tick an entry off, or bring a resolved one back. */
   onToggle: (entry: Entry) => void;
+  /** Leave out one occurrence of a recurring task. */
+  onSkip: (entry: Entry) => void;
   /** Give to-dos a week (its Monday as yyyy-mm-dd) or take it away (null). */
   onMoveTodos: (todos: Entry[], week: string | null) => void;
   /** Quick add: a to-do for this week. Resolves once it is saved. */
@@ -176,7 +182,13 @@ export default function WeekPlan({
         // A task given a week rather than a date: on that week's plan.
         if (e.type === "task" && e.plan_week) {
           if (e.plan_week === key) tasks.push(e);
-          else if (isCurrent && e.status === "active" && e.plan_week < key) {
+          // (A recurring one is not carried along: this week has its own.)
+          else if (
+            isCurrent &&
+            e.status === "active" &&
+            e.plan_week < key &&
+            !isOccurrence(e)
+          ) {
             tasks.push(e);
             lateTasks.add(e.id);
           }
@@ -599,7 +611,17 @@ export default function WeekPlan({
                     onToggle={() => onToggle(entry)}
                     action={
                       byWeek &&
-                      (late ? (
+                      (isOccurrence(entry) ? (
+                        <button
+                          type="button"
+                          onClick={() => onSkip(entry)}
+                          className="icon-btn"
+                          aria-label={`Skip this week: ${entry.title}`}
+                          title="Skip this week"
+                        >
+                          <SkipForward className="h-[18px] w-[18px]" />
+                        </button>
+                      ) : late ? (
                         <button
                           type="button"
                           onClick={() => onMoveTodos([entry], key)}
@@ -659,10 +681,13 @@ export default function WeekPlan({
                         <span className="block truncate text-sm text-neutral-100">
                           {entry.title}
                         </span>
-                        <span className="block truncate text-xs text-neutral-500">
-                          {[whenLabel(entry), project(entry)?.name]
-                            .filter(Boolean)
-                            .join(" · ")}
+                        <span className="flex min-w-0 items-center gap-x-2 text-xs text-neutral-500">
+                          {isOccurrence(entry) && <RepeatMark />}
+                          <span className="min-w-0 truncate">
+                            {[whenLabel(entry), project(entry)?.name]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
                         </span>
                       </span>
                     </button>
@@ -762,6 +787,11 @@ export default function WeekPlan({
       </div>
     </div>
   );
+}
+
+/** The sign of an entry that comes from a recurring series. */
+function RepeatMark() {
+  return <Repeat className="h-3 w-3 shrink-0" aria-label="Repeats" />;
 }
 
 /** A measure's ring over its name and what is left — the layout all three share. */
@@ -994,6 +1024,7 @@ function Row({
             {entry.type !== "todo" && (
               <TypeIcon className="h-3 w-3 shrink-0" aria-label={entry.type} />
             )}
+            {isOccurrence(entry) && <RepeatMark />}
             {flag && (
               <span className="shrink-0 font-medium text-accent-bright">{flag}</span>
             )}

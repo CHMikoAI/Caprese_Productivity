@@ -8,6 +8,7 @@ import {
   Minimize2,
   Trash2,
 } from "lucide-react";
+import ProjectPicker from "@/components/calendar/ProjectPicker";
 import { MonthCalendar } from "@/components/DateField";
 import RichTextEditor from "@/components/RichTextEditor";
 import Sheet from "@/components/Sheet";
@@ -30,7 +31,6 @@ import {
   WEEKDAYS_SHORT,
   withMinutes,
 } from "@/lib/dates";
-import { blockPalette } from "@/lib/colorContrast";
 import { ENTRY_TYPE_ICON } from "@/lib/entryIcons";
 import { TODO_BATCH } from "@/lib/rewards";
 import {
@@ -75,7 +75,7 @@ const STRIP_WEEKS = 8;
 const LAST_SLOT = 23 * 60 + 30;
 
 /** "Wed, 11 Nov" — with the year once it is not this one. */
-function dayLabel(date: Date) {
+export function dayLabel(date: Date) {
   const label = formatDayLong(date);
   return date.getFullYear() === new Date().getFullYear()
     ? label
@@ -88,8 +88,6 @@ const MONTHS = [
 ];
 
 const rowClass = "flex min-h-[3.25rem] items-center justify-between gap-3";
-const projectChip =
-  "inline-flex shrink-0 items-center rounded-full px-3.5 py-2 text-sm font-medium transition-colors";
 const pickChip =
   "inline-flex shrink-0 items-center rounded-full px-3.5 py-2 text-sm font-medium transition-colors aria-pressed:bg-neutral-100 aria-pressed:text-neutral-950";
 
@@ -293,7 +291,7 @@ function WeekStrip({
 }
 
 /** The full month, opened in place under the control that asked for it. */
-function InlineCalendar({
+export function InlineCalendar({
   value,
   onChange,
 }: {
@@ -825,45 +823,11 @@ export default function EntryModal({
               </section>
             )}
 
-            {categories.length > 0 && (
-              <section className="flex flex-col gap-2.5" aria-label="Project">
-                <p className="section-label">Project</p>
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Project">
-                  <button
-                    type="button"
-                    onClick={() => setCategoryId("")}
-                    aria-pressed={categoryId === ""}
-                    className={`${projectChip} ${
-                      categoryId === ""
-                        ? "bg-neutral-600 text-white"
-                        : "bg-neutral-800 text-neutral-400"
-                    }`}
-                  >
-                    None
-                  </button>
-                  {categories.map((c) => {
-                    const selected = categoryId === c.id;
-                    // The chosen project wears its own colour — the one its
-                    // blocks have on the calendar.
-                    const pal = selected ? blockPalette(c.color, 0.9) : null;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setCategoryId(selected ? "" : c.id)}
-                        aria-pressed={selected}
-                        className={`${projectChip} ${
-                          selected ? "" : "bg-neutral-800 text-neutral-200"
-                        }`}
-                        style={pal ? { backgroundColor: pal.bg, color: pal.title } : undefined}
-                      >
-                        {c.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
+            <ProjectPicker
+              categories={categories}
+              value={categoryId}
+              onChange={setCategoryId}
+            />
           </>
         )}
 

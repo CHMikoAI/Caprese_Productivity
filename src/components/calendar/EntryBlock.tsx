@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Repeat } from "lucide-react";
 import { blockPalette, goalFrame } from "@/lib/colorContrast";
 import { formatTime } from "@/lib/dates";
 import { ENTRY_TYPE_ICON } from "@/lib/entryIcons";
 import { isFinished } from "@/lib/entryStatus";
+import { isOccurrence } from "@/lib/recurrence";
 import { type Category, type Entry } from "@/lib/types";
 
 export type PositionedEntry = {
@@ -134,6 +135,13 @@ export default function EntryBlock({
         >
           {entry.title}
         </p>
+        {isOccurrence(entry) && (
+          <Repeat
+            className="ml-auto h-2.5 w-2.5 shrink-0"
+            style={{ color: pal.sub }}
+            aria-label="Repeats"
+          />
+        )}
       </div>
       {showTime && (
         <p
